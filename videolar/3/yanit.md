@@ -1,0 +1,1 @@
+Pofi ile Mino hikâyesini teded-editorial-cutout (masal kitabı kâğıt kesme) stiliyle, 9:16 dikey formatta hazırladım. Metni değiştirmeden andrew sesiyle seslendirdim; ormanı, iki ayıcığı, bal kavanozunu ve oyun alanını kâğıt dokulu hareketli kesme figürlerle canlandırdım. Seslendirmede metnin tamamı korunduğu için süre yaklaşık 80 saniye oldu.

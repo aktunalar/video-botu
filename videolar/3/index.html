@@ -1,0 +1,654 @@
+<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<title>Pofi ile Mino</title>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script>
+</head><body>
+<script type="module">
+import { ExplainerStage } from "/core/runtime/stage.js";
+import { clamp, lerp, Easing, smoothstep, createRng, noise2D } from "/core/runtime/motion.js";
+import { drawStyledCaptions } from "/core/runtime/cinema.js";
+import { SURE, CUMLELER, ALTYAZI } from "./zaman.js";
+
+const ev = (i, dt, sfx, gain = 0.35) => ({ t: Math.max(0.05, CUMLELER[i].start + dt), sfx, gain });
+const st = new ExplainerStage({
+  id: "proje", title: "Pofi ile Mino", duration: SURE, fps: 30, bg: "#A8B49A",
+  bgm: "minimal_pad",
+  events: [
+    ev(0, 0.15, "whoosh", 0.4), ev(1, 0.1, "pop", 0.45), ev(2, 0.6, "chime", 0.3),
+    ev(3, 0.15, "pop", 0.4), ev(4, 0.15, "paper_flip", 0.35), ev(5, 0.3, "marker", 0.4),
+    ev(6, 0.2, "whoosh", 0.4), ev(7, 0.3, "data_tick", 0.3), ev(8, 0.2, "click", 0.4),
+    ev(9, 0.15, "pop", 0.45), ev(10, 0.15, "whoosh", 0.4), ev(11, 0.2, "stamp", 0.45),
+    ev(12, 0.3, "paper_flip", 0.35), ev(13, 0.3, "shutter", 0.3)
+  ]
+});
+const c = st.ctx, TAU = Math.PI * 2, PI = Math.PI, sin = Math.sin, cos = Math.cos;
+const ink = "#3B2A23", cream = "#FFF6DD", honey = "#F3AF45", red = "#D76343",
+  teal = "#5FB7A5", sage = "#A8B49A", navy = "#272849", gold = "#F7CB5C";
+let W = st.W, H = st.H, P = st.isPortrait;
+
+function at(x, y, s, r, draw, sy = s) {
+  c.save(); c.translate(x, y); c.rotate(r); c.scale(s, sy); draw(); c.restore();
+}
+function paint(p, f, l, w = 2) {
+  if (f) { c.fillStyle = f; c.fill(p); }
+  if (l) { c.strokeStyle = l; c.lineWidth = w; c.stroke(p); }
+}
+function path(d, f, l = ink, w = 2) { paint(new Path2D(d), f, l, w); }
+function line(d, col = ink, w = 2) { c.strokeStyle = col; c.lineWidth = w; c.lineCap = "round"; c.lineJoin = "round"; c.stroke(new Path2D(d)); }
+function oval(x, y, rx, ry, f, l = null, w = 2, r = 0) {
+  const p = new Path2D(); p.ellipse(x, y, rx, ry, r, 0, TAU); paint(p, f, l, w);
+}
+function rect(x, y, w, h, f, l = null, w2 = 2) { const p = new Path2D(); p.rect(x, y, w, h); paint(p, f, l, w2); }
+function wash(a, b, y = 0, end = H) {
+  const g = c.createLinearGradient(0, y, 0, end); g.addColorStop(0, a); g.addColorStop(1, b); return g;
+}
+function sky(a, b, y = 0, end = H) { c.fillStyle = wash(a, b, y, end); c.fillRect(0, 0, W, H); }
+function fade(a, draw) { if (a <= 0.01) return; c.save(); c.globalAlpha *= clamp(a); draw(); c.restore(); }
+const E = Easing;
+
+// Seeded paper grain: fixed, never moves with the camera.
+const grain = (() => {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 360;
+  const g = cv.getContext("2d"), img = g.createImageData(360, 360), rng = createRng(417);
+  for (let y = 0; y < 360; y++) for (let x = 0; x < 360; x++) {
+    const i = (y * 360 + x) * 4;
+    const v = noise2D(x / 37, y / 31, 7) + 0.45 * noise2D(x / 8, y / 9, 21);
+    img.data[i] = v > 0 ? 255 : 74; img.data[i + 1] = v > 0 ? 250 : 58; img.data[i + 2] = v > 0 ? 224 : 44;
+    img.data[i + 3] = Math.min(75, Math.abs(v) * 46 + rng() * 12);
+  }
+  g.putImageData(img, 0, 0);
+  for (let j = 0; j < 900; j++) { g.strokeStyle = rng() < 0.5 ? "rgba(255,250,230,.10)" : "rgba(60,42,32,.10)"; g.lineWidth = 0.6; const x = rng() * 360, y = rng() * 360; g.beginPath(); g.moveTo(x, y); g.lineTo(x + 3 + rng() * 11, y + rng() * 3 - 1.5); g.stroke(); }
+  return cv;
+})();
+function paper() { c.save(); c.globalAlpha = 0.55; c.drawImage(grain, 0, 0, W, H); c.restore(); }
+function vignette() {
+  const g = c.createRadialGradient(W / 2, H * 0.42, W * 0.25, W / 2, H * 0.5, H * 0.78);
+  g.addColorStop(0, "rgba(255,246,221,0)"); g.addColorStop(1, "rgba(59,42,35,0.22)");
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+}
+
+function cloud(x, y, s, col = "#FFF8E6", a = 0.85) {
+  fade(a, () => at(x, y, s, 0, () => {
+    path("M-140 12Q-150-10-112-12Q-104-46-64-40Q-44-78 4-60Q40-84 76-50Q126-50 126-14Q150-10 142 14Q50 20-140 12Z", col, null);
+    line("M-94 12L-10 13M46 13L108 11", "#FFFFFF70", 2.5);
+  }));
+}
+function tree(x, y, s, seed, sway = 0, dark = false) {
+  const rng = createRng(seed);
+  at(x, y, s, sway, () => {
+    path("M-24 0Q-14-120-22-260L-10-360L24-352L18-250Q12-120 26 0Z", dark ? "#5A4634" : "#75513E", "#46362C", 2.4);
+    line("M-4-30Q0-140-8-248M8-60Q10-160 10-300", "#9A6C4A", 3);
+    for (let i = 0; i < 6; i++) {
+      const a = i * 1.07 + rng() * 0.4, rr = 100 + rng() * 70;
+      const cx = cos(a) * 110, cy = -380 + sin(a) * 95 + rng() * 30;
+      oval(cx, cy, rr, rr * 0.72, i % 3 ? (dark ? "#4C6A43" : "#6F8B4F") : (dark ? "#3E5A3A" : "#5C7A44"), "#3B5234", 2.2, rng() * 0.6);
+      for (let k = 0; k < 8; k++) oval(cx + (rng() - 0.5) * rr * 1.1, cy + (rng() - 0.5) * rr * 0.7, 10 + rng() * 22, 7 + rng() * 12, k % 2 ? "#A8C46A22" : "#2E442A33", null);
+    }
+  });
+}
+function bush(x, y, s, seed, col = "#6F8B4F") {
+  const rng = createRng(seed);
+  at(x, y, s, 0, () => {
+    for (let i = 0; i < 7; i++) oval((i - 3) * 44 + rng() * 16, -14 + sin(i * 2.1) * 22, 58 + rng() * 18, 42 + rng() * 16, i % 2 ? col : "#5E7A45", "#3E5335", 2);
+  });
+}
+function flower(x, y, s, t, col = "#F4AC9C", seed = 0) {
+  at(x, y, s, 0.06 * sin(t * 2 + seed), () => {
+    line("M0 0Q8-40 2-92", "#587442", 4);
+    oval(18, -42, 20, 9, "#7E9A55", null, 2, -0.45);
+    oval(-16, -58, 18, 8, "#8FAA5D", null, 2, 0.5);
+    for (let i = 0; i < 7; i++) {
+      at(0, -98, 1, i * TAU / 7 + 0.2 * sin(t + seed), () => oval(0, -26, 12, 22, i % 2 ? col : "#FFF2C4", "#B65C55", 1.5));
+    }
+    oval(0, -98, 15, 14, gold, "#B8792F", 1.6);
+  });
+}
+function heart(x, y, s, col = red, a = 1, r = 0) {
+  fade(a, () => at(x, y, s, r, () => path("M0 26C-8 12-54-8-52-40C-50-66-20-70 0-46C20-70 50-66 52-40C54-8 8 12 0 26Z", col, ink, 3)));
+}
+function sparkle(x, y, s, a = 1, col = "#FFF8D6") {
+  fade(a, () => at(x, y, s, 0, () => path("M0-28Q4-4 28 0Q4 4 0 28Q-4 4-28 0Q-4-4 0-28Z", col, null)));
+}
+function hut(x, y, s, roof = "#D76343", wall = "#F1D9A8", t = 0) {
+  at(x, y, s, 0, () => {
+    oval(0, 12, 150, 22, "#4C5A3A55");
+    rect: {
+      path("M-112 0L-112-150Q0-172 112-150L112 0Z", wall, ink, 3.2);
+      line("M-96-72H96M-96-36H96M-48-152V-6M48-152V-6", "#CBB384", 2.2);
+      path("M-134-146L0-246L134-146Z", roof, ink, 3.4);
+      path("M-112-146L0-228L112-146Z", roof === "#D76343" ? "#B94E38" : "#4F6252", null);
+      path("M-30-2L-30-82Q0-108 30-82L30-2Z", "#7A5038", ink, 2.8);
+      oval(16, -42, 4, 4, gold, ink, 1.2);
+      rect(48, -116, 42, 42, "#B5DAE3"); c.strokeStyle = ink; c.lineWidth = 2.6; c.strokeRect(48, -116, 42, 42);
+      line("M69-116V-74M48-95H90", ink, 2.2);
+      rect(-86, -122, 34, 36, "#B5DAE3"); c.strokeRect(-86, -122, 34, 36);
+      path("M-128-158L-140-154L-118-226L-105-228Z", "#8E5A44", ink, 2);
+      fade(0.55, () => { for (let i = 0; i < 3; i++) cloud(-120 + sin(t * 1.3 + i) * 18 - i * 8, -258 - i * 36, 0.17 + i * 0.03, "#FFF8E6", 0.6); });
+    }
+  });
+}
+function honeyJar(x, y, s, t, glow = 0, r = 0) {
+  at(x, y, s, r, () => {
+    oval(0, 96, 60, 12, "#4A352333");
+    const g = c.createLinearGradient(-50, -40, 50, 80);
+    g.addColorStop(0, "#FFD772"); g.addColorStop(0.55, "#F3AF45"); g.addColorStop(1, "#C97A24");
+    path("M-44-58Q-64-48-64 22Q-64 82 0 86Q64 82 64 22Q64-48 44-58Z", g, ink, 3.4);
+    path("M-48 12Q-54 54-16 68", null, "#FFF0B0", 5);
+    path("M36 22Q48 44 34 66", null, "#B86A1E", 4);
+    path("M-40-56L-36-78L36-78L40-56Z", "#E8D3A2", ink, 3);
+    path("M-48-82Q0-104 48-82L52-66Q0-82-52-66Z", "#D76343", ink, 3);
+    line("M-42-77Q0-90 43-77", "#FFF0C2", 2.2);
+    for (let i = -2; i <= 2; i++) line(`M${i * 15}-88L${i * 12}-68`, "#FFF0C288", 2);
+    path("M-26 2L26 2L24 44L-24 44Z", "#FFF4D2", ink, 2.2);
+    path("M0 15C-4 7-17 2-16-6C-15-13-5-13 0-6C5-13 15-13 16-6C17 2 4 7 0 15Z", "#D76343", null);
+    path("M52 44Q68 50 68 66Q68 80 58 78Q52 74 52 44Z", "#F7C34F", ink, 2);
+    if (glow > 0) {
+      const a = 0.25 + 0.15 * sin(t * 4);
+      fade(a * glow, () => oval(0, 0, 100 + 10 * sin(t * 3), 110, null, "#FFE88A", 10));
+      for (let i = 0; i < 4; i++) sparkle(cos(t * 1.4 + i * 1.57) * 88, -30 + sin(t * 1.4 + i * 1.57) * 80, 0.45 + 0.15 * sin(t * 5 + i), 0.85, "#FFF4BE");
+    }
+  });
+}
+
+function bear(kind, t, o = {}) {
+  const pofi = kind === "pofi";
+  const fur = pofi ? "#D88B4E" : "#C7A176", furD = pofi ? "#B66B38" : "#A68158",
+    inner = "#E9B792", muzzle = "#F8DFBC", scarf = pofi ? "#D76343" : "#5FB7A5",
+    mood = o.mood || "happy", armL = o.armL || "down", armR = o.armR || "down";
+  const blink = Math.abs((t * 0.52 + (pofi ? 0.18 : 0.46)) % 1 - 0.5) < 0.035 ? 0.15 : 1;
+  const look = o.look || 0;
+  const jarS = o.frontJar ? (o.jarScale || 0.84) : 0;
+  const jarC = o.frontJar ? (o.jarY || 128 + 55 * jarS) : 0;
+
+  if (o.behindJar) honeyJar(-128, 86, 0.82, t, 0.4, -0.22);
+  // ears
+  for (const x of [-67, 67]) {
+    oval(x, -95, 31, 30, furD, ink, 3.2);
+    oval(x, -95, 18, 17, inner, null);
+  }
+  // feet + body
+  for (const x of [-50, 50]) {
+    oval(x, 178, 40, 25, furD, ink, 3.2);
+    oval(x, 182, 20, 10, inner, null);
+  }
+  oval(0, 86, 96, 106, fur, ink, 3.4);
+  oval(0, 100, 57, 70, "#F2D3A8", null);
+  // head
+  oval(0, -20, 91, 88, fur, ink, 3.4);
+  // scarf
+  path("M-80 48Q0 78 80 48L74 76Q0 102-74 76Z", scarf, ink, 3);
+  path("M52 74L92 96L84 72Z", scarf, ink, 2.4);
+  line("M-66 58Q0 84 66 58", "#FFF0D080", 2);
+  // face
+  oval(0, 18, 47, 36, muzzle, null);
+  const eyeY = mood === "startled" ? -40 : -34;
+  for (const x of [-34, 34]) {
+    if (mood === "startled") {
+      oval(x, eyeY, 14, 16, "#FFFDF4", ink, 2.6);
+      oval(x + look * 4, eyeY + 1, 5, 7, ink, null);
+    } else if (mood === "calm" && blink === 1) {
+      line(`M${x - 12} ${eyeY}q12 10 24 0`, ink, 4.5);
+    } else {
+      oval(x + look * 3, eyeY, 8, 10 * blink, ink, null);
+      if (blink > 0.5) oval(x + look * 3 - 2.5, eyeY - 3, 2.2, 2.8, "#FFFDF4", null);
+    }
+    if (mood === "sad") { line(`M${x - 12} ${eyeY - 14 + (x < 0 ? -2 : 4)}L${x + 12} ${eyeY - 13 + (x < 0 ? 4 : -2)}`, "#6E4B36", 4); }
+    oval(x * 1.32, 2, 15, 9, "#E98B7A55", null);
+  }
+  oval(0, 4, 15, 11, ink, null);
+  oval(-4, 1, 4, 2.5, "#FFFFFF60", null);
+  if (mood === "startled") oval(0, 31, 10, 14, "#6B2E2A", ink, 2.4);
+  else if (mood === "sad") line("M-15 36Q0 22 15 36", ink, 3.2);
+  else if (mood === "proud" || mood === "guilty") line("M-16 27Q2 38 18 25", ink, 3.2);
+  else { line("M-17 26Q0 42 17 26", ink, 3.2); if (mood === "happy") line("M-8 34Q0 43 8 34", "#B65C55", 3); }
+  // arms
+  const arm = (side, mode) => {
+    const sx = side * 86;
+    const stroke = (d, w1 = 36, w2 = 28) => { line(d, ink, w1 + 6); line(d, furD, w1); line(d, fur, w2); };
+    if (mode === "wave") {
+      const w = 0.5 * sin(t * 9);
+      const d = `M${sx} 72Q${side * 138} 34 ${side * (136 + 12 * w)} ${-22 + 8 * w}`;
+      stroke(d, 34, 26);
+      at(side * (140 + 12 * w), -34 + 8 * w, 1.05, w * 0.5, () => { oval(0, 0, 22, 21, fur, ink, 3); oval(0, 2, 13, 12, inner, null); });
+    } else if (mode === "hug" || mode === "hold") {
+      const hy = mode === "hug" ? (o.frontJar ? jarC + 10 : 150) : (o.frontJar ? jarC + 24 : 158);
+      const hx = side * (38 + 16 * (o.frontJar ? jarS : 0.84));
+      const d = `M${sx} 74Q${side * 112} ${hy - 18} ${hx} ${hy}`;
+      stroke(d, 34, 26);
+      oval(hx, hy + 2, 19, 17, fur, ink, 3); oval(hx, hy + 4, 11, 9, inner, null);
+    } else if (mode === "behind") {
+      const d = `M${sx} 74Q${side * 134} 98 ${side * 112} 140`;
+      stroke(d, 32, 24);
+    } else if (mode === "point") {
+      const w = 6 * sin(t * 5);
+      stroke(`M${sx} 74Q${side * 130} 66 ${side * 178} ${78 + w}`, 32, 24);
+      oval(side * 184, 80 + w, 19, 18, fur, ink, 3);
+    } else if (mode === "chest") {
+      stroke(`M${sx} 74Q${side * 56} 120 ${side * 14} 66`, 32, 24);
+      oval(side * 10, 60, 17, 16, fur, ink, 3);
+    } else {
+      const sw = 7 * sin(t * 2.4 + side);
+      stroke(`M${sx} 72Q${side * 114} 112 ${side * 106} ${158 + sw}`, 36, 28);
+      oval(side * 106, 164 + sw, 22, 19, fur, ink, 3);
+    }
+  };
+  if (o.frontJar) honeyJar(0, jarC, jarS, t, o.jarGlow || 0.35, 0);
+  arm(-1, armL);
+  arm(1, armR);
+}
+const pop = (u, d = 0) => lerp(0.6, 1, E.easeOutCubic(clamp((u - d) / 0.5)));
+
+function sahne1(u, p) {
+  sky("#B5DAE3", "#F8DFB8", 0, H * 0.8);
+  const drift = u * 10;
+  at(W * 0.79, H * 0.135, 1, 0.08 * sin(u * 0.6), () => { oval(0, 0, 96, 96, "#FFE9A8", null); oval(0, 0, 72, 72, gold, null); });
+  cloud(((W * 0.2 + drift) % (W + 420)) - 210, H * 0.12, 0.62, "#FFF8E6", 0.8);
+  cloud(((W * 0.72 + drift * 0.6) % (W + 420)) - 210, H * 0.22, 0.48, "#FFF8E6", 0.7);
+  path(`M0 ${H * 0.59}Q${W * 0.25} ${H * 0.5} ${W * 0.52} ${H * 0.57}T${W} ${H * 0.53}V${H}H0Z`, wash("#A9BD8B", "#7E9A62", H * 0.5, H), null);
+  tree(-40, H * 0.6, 1.05, 11, 0.015 * sin(u * 0.8), true);
+  tree(W + 35, H * 0.59, 0.95, 12, 0.012 * sin(u * 0.9 + 1), true);
+  path(`M0 ${H * 0.625}Q${W * 0.3} ${H * 0.59} ${W * 0.55} ${H * 0.635}T${W} ${H * 0.615}V${H}H0Z`, wash("#9DBB6D", "#5D7D44", H * 0.59, H), "#4B623A", 3);
+  path(`M${W * 0.48} ${H * 0.624}Q${W * 0.38} ${H * 0.72} ${W * 0.44} ${H}L${W * 0.62} ${H}Q${W * 0.62} ${H * 0.72} ${W * 0.55} ${H * 0.624}Z`, "#EAD9AE", "#B7A478", 2);
+  hut(175, H * 0.555, 0.62, "#D76343", "#F1D9A8", u);
+  hut(W - 175, H * 0.55, 0.62, "#5C8F86", "#F1D9A8", u + 2);
+  bush(35, H * 0.69, 0.9, 5); bush(W - 35, H * 0.685, 0.9, 6);
+  [[110, 0.72, 1.3, "#F4AC9C", 1], [W - 105, 0.715, 1.25, "#F7DA8B", 2], [W * 0.27, 0.745, 0.9, "#D76343", 3], [W * 0.73, 0.75, 0.9, "#FFF0C4", 4]].forEach(([x, y, s, col, sd]) => flower(x, H * y, s, u, col, sd));
+  const bob = sin(u * 2.4) * 9, up = Math.abs(sin(u * 1.6)) * 16;
+  at(W * 0.34, H * 0.655 + bob, 1.5 * pop(u), 0.02 * sin(u * 2.4), () => bear("pofi", u, { mood: "happy", armR: "wave" }));
+  at(W * 0.66, H * 0.655 + bob * 0.8, 1.42 * pop(u, 0.12), -0.02 * sin(u * 2.4), () => bear("mino", u + 1, { mood: "happy", armL: "wave" }));
+  for (let i = 0; i < 3; i++) {
+    const bx = W * (0.2 + i * 0.27) + sin(u * 1.1 + i * 2) * 80, by = H * (0.4 + 0.04 * i) + cos(u * 2 + i) * 34;
+    at(bx, by, 0.85, sin(u * 5 + i) * 0.25, () => {
+      oval(-13, 0, 14, 9, i % 2 ? "#F7CB5C" : "#F4AC9C", ink, 1.6, -0.5); oval(13, 0, 14, 9, i % 2 ? "#F7CB5C" : "#F4AC9C", ink, 1.6, 0.5); line("M0-3V6", ink, 2);
+    });
+  }
+  paper(); vignette();
+  st.drawText("Pofi ile Mino", W / 2, H * 0.105, { size: 94, weight: 900, color: "#FFF6DD", align: "center", strokeColor: ink, strokeWidth: 8, alpha: clamp(u / 0.35) });
+}
+
+function sahne2(u, p) {
+  sky("#C9D9B5", "#F7E2C0", 0, H);
+  at(W / 2, H * 0.5, 1, 0, () => { oval(0, 0, 480, 560, "#FFF6DD22", null); });
+  for (const [x, col] of [[W * 0.28, "#F5C6A8"], [W * 0.72, "#B5DAE3"]]) {
+    oval(x, H * 0.55, 225, 300, col + "66", ink, 3);
+    for (let i = 0; i < 10; i++) flower(x + (i % 2 ? 1 : -1) * (195 + (i % 3) * 18), H * (0.75 + 0.045 * (i % 3)), 0.75, u + i, i % 2 ? "#FFF4D6" : "#F4AC9C", i);
+  }
+  const b = sin(u * 2.6) * 8;
+  at(W * 0.285, H * 0.545 + b, 1.9 * pop(u), 0.02 * sin(u * 3), () => bear("pofi", u, { mood: "happy", armR: "wave", armL: "chest" }));
+  at(W * 0.715, H * 0.545 - b * 0.5, 1.9 * pop(u, 0.1), 0, () => bear("mino", u + 2, { mood: "calm", armL: "chest", armR: "hold" }));
+  heart(W * 0.5, H * 0.67 + 8 * sin(u * 3), 0.55 + 0.05 * sin(u * 4), red, 0.9, -0.1);
+  for (let i = 0; i < 4; i++) sparkle(W * (0.15 + 0.23 * i), H * (0.28 + 0.06 * (i % 2)) + sin(u * 2 + i) * 14, 0.6, 0.8, "#FFF8D6");
+  paper(); vignette();
+  st.drawText("Pofi & Mino", W / 2, H * 0.135, { size: 96, weight: 900, color: cream, align: "center", strokeColor: ink, strokeWidth: 8, alpha: clamp(u / 0.35) });
+}
+
+function ball(x, y, s, r, col = red) {
+  at(x, y, s, r, () => { oval(0, 0, 42, 42, col, ink, 3.4); path("M-39-8Q0-28 39-8M-39 10Q0 30 39 10", null, cream, 6); oval(-14, -16, 10, 7, "#FFFFFF55", null); });
+}
+
+function sahne3(u, p) {
+  sky("#F5D7B6", "#B9D9E0", 0, H * 0.7);
+  cloud(170 + u * 8, H * 0.14, 0.55, "#FFF8E6", 0.75);
+  cloud(W - 160 - u * 6, H * 0.2, 0.5, "#FFF8E6", 0.7);
+  path(`M0 ${H * 0.58}Q${W * 0.3} ${H * 0.52} ${W * 0.52} ${H * 0.58}T${W} ${H * 0.55}V${H}H0Z`, wash("#B7C892", "#799853", H * 0.52, H), "#4B623A", 3);
+  tree(-30, H * 0.58, 0.95, 31, 0.02 * sin(u + 1), true);
+  tree(W + 20, H * 0.56, 0.9, 32, 0.02 * sin(u + 2), true);
+  hut(250, H * 0.535, 0.7, "#D76343", "#F1D9A8", u);
+  hut(W - 250, H * 0.525, 0.7, "#5C8F86", "#F3DDB0", u + 1.5);
+  path(`M${W * 0.5} ${H * 0.535}Q${W * 0.43} ${H * 0.66} ${W * 0.5} ${H}`, null, "#EAD9AE", 78);
+  path(`M${W * 0.5} ${H * 0.535}Q${W * 0.43} ${H * 0.66} ${W * 0.5} ${H}`, null, "#B7A478", 2);
+  [[80, 0.67, 1.2, "#F4AC9C", 1], [W - 74, 0.665, 1.2, "#FFF0C4", 2], [W * 0.17, 0.72, 0.9, "#F7CB5C", 3], [W * 0.83, 0.725, 0.9, "#D76343", 4]].forEach(([x, y, s, col, sd]) => flower(x, H * y, s, u, col, sd));
+  const arc = Math.abs(sin(u * 1.5)), bx = lerp(W * 0.36, W * 0.64, 0.5 - 0.5 * cos(u * 1.5));
+  ball(bx, H * 0.53 - arc * 230, 1.15 * pop(u), u * 2.2);
+  fade(0.4, () => line(`M${bx - 20} ${H * 0.62 - arc * 240}q10 60 0 100`, "#FFF8D6", 4));
+  at(W * 0.31, H * 0.65 - Math.abs(sin(u * 3)) * 26, 1.45 * pop(u), 0.04 * sin(u * 3), () => bear("pofi", u, { mood: "happy", armL: "down", armR: "wave" }));
+  at(W * 0.69, H * 0.65 - Math.abs(sin(u * 3 + 1.5)) * 18, 1.42 * pop(u, 0.1), -0.04 * sin(u * 3 + 1), () => bear("mino", u + 1, { mood: "happy", armR: "point", armL: "down" }));
+  paper(); vignette();
+}
+
+function sahne4(u, p) {
+  sky("#F4AC9C", "#F9E0B4", 0, H);
+  at(W * 0.83, H * 0.14, 1, u * 0.16, () => { for (let i = 0; i < 12; i++) { c.save(); c.rotate(i * TAU / 12); path("M18 0L180 18L180-18Z", "#FFE7AE66", null); c.restore(); } oval(0, 0, 78, 78, "#FFE7AE", null); });
+  path(`M0 ${H * 0.64}Q${W * 0.5} ${H * 0.61} ${W} ${H * 0.64}V${H}H0Z`, wash("#B3C981", "#6F8C4C", H * 0.61, H), "#4B623A", 3);
+  for (let i = 0; i < 7; i++) flower(W * (0.08 + 0.14 * i), H * (0.66 + 0.03 * (i % 3)), 1.05, u, i % 2 ? "#FFF4D6" : "#F7CB5C", i);
+  const jump = Math.abs(sin(u * 3.4)) * 46;
+  const bx = W * 0.72, by = H * 0.55 - Math.abs(sin(u * 3.4 + 1.2)) * 290;
+  ball(bx, by, 1.6, u * 3, "#D76343");
+  for (let i = 0; i < 4; i++) fade(0.5, () => line(`M${W * 0.12 + i * 26} ${H * (0.45 + i * 0.05)}q-16 60 4 110`, "#FFF8DE", 5));
+  at(W * 0.48, H * 0.585 - jump, 2.75 * pop(u), 0.05 * sin(u * 3.4), () => bear("pofi", u, { mood: "happy", armL: "wave", armR: "wave" }));
+  for (let i = 0; i < 7; i++) {
+    const a = u * 1.2 + i * 1.3;
+    sparkle(W * 0.5 + cos(a) * (240 + (i % 3) * 45), H * 0.42 + sin(a * 1.3) * 190, 0.55 + 0.25 * sin(u * 4 + i), 0.75, i % 2 ? "#FFF8D6" : "#FFD772");
+  }
+  paper(); vignette();
+  st.drawText("Pofi", W / 2, H * 0.13, { size: 124, weight: 900, color: cream, align: "center", strokeColor: ink, strokeWidth: 10, alpha: clamp(u / 0.3) });
+}
+
+function sahne5(u, p) {
+  sky("#86AEA2", "#D7E8D8", 0, H);
+  cloud(190 + u * 6, H * 0.14, 0.55, "#FFF8E6", 0.6);
+  cloud(W - 170 - u * 5, H * 0.23, 0.45, "#FFF8E6", 0.55);
+  path(`M0 ${H * 0.63}Q${W * 0.35} ${H * 0.59} ${W * 0.6} ${H * 0.63}T${W} ${H * 0.61}V${H}H0Z`, wash("#A6C39A", "#5E8663", H * 0.6, H), "#44634A", 3);
+  tree(40, H * 0.61, 0.8, 51, 0.018 * sin(u * 0.9 + 2), true);
+  tree(W - 30, H * 0.6, 0.72, 52, 0.012 * sin(u * 0.8), true);
+  bush(140, H * 0.75, 1.05, 53, "#5E8C6A");
+  const plantX = W * 0.78, plantY = H * 0.72;
+  at(plantX, plantY, 1.65, 0.04 * sin(u * 2), () => {
+    line("M0 0Q-12-70-2-142", "#4F7A4B", 7);
+    oval(-34, -82, 38, 16, "#7BAE6A", "#44633F", 2, -0.5); oval(30, -108, 36, 15, "#8CC077", "#44633F", 2, 0.4);
+    for (let i = 0; i < 6; i++) at(0, -148, 1, i * TAU / 6, () => oval(0, -22, 15, 26, "#FFF4D6", "#C9A46A", 2));
+    oval(0, -148, 17, 17, "#F7CB5C", "#B8792F", 2);
+  });
+  at(W * 0.45, H * 0.535, 2.55 * pop(u), 0.015 * sin(u * 2), () => bear("mino", u, { mood: "calm", armL: "chest", armR: "point" }));
+  // watering can
+  at(W * 0.625, H * 0.665, 1.35 * Math.max(0.75, pop(u, 0.15)), 0.05 * sin(u * 3), () => {
+    oval(0, 46, 55, 10, "#2F4C4433");
+    path("M-58-12L-20-42L48-42Q66-40 62-8L56 44Q46 60 10 58L-38 56Q-62 46-58-12Z", "#7FB3A2", ink, 3.2);
+    path("M-58-10L-118-46L-104-68L-48-40Z", "#6DA391", ink, 3);
+    oval(-116, -58, 16, 20, "#8FC2B0", ink, 3, 0.6);
+    path("M26-42Q92-54 78 6Q68 24 58 14", null, ink, 12);
+    path("M26-42Q92-54 78 6Q68 24 58 14", null, "#B5D8CB", 6);
+    oval(-10, 4, 13, 13, "#D76343", null);
+  });
+  for (let i = 0; i < 9; i++) {
+    const q = ((u * 0.65 + i * 0.13) % 1), x = lerp(W * 0.485, plantX - 12, q), y = lerp(H * 0.61, plantY - 150, q) - sin(q * PI) * 95;
+    fade(1 - q * 0.7, () => oval(x, y, 4.5, 8, "#B5DAE3", "#5A8B94", 1.2, 0.2));
+  }
+  for (let i = 0; i < 4; i++) sparkle(plantX - 130 + cos(u * 1.4 + i * 2) * 110, plantY - 300 + sin(u * 1.8 + i) * 80, 0.5, 0.7, "#FFF8D6");
+  paper(); vignette();
+  st.drawText("Mino", W / 2, H * 0.13, { size: 124, weight: 900, color: cream, align: "center", strokeColor: ink, strokeWidth: 10, alpha: clamp(u / 0.3) });
+}
+
+function sahne6(u, p) {
+  sky("#EAD9B0", "#B7C8A2", 0, H);
+  at(W / 2, H * 0.22, 1, u * 0.12, () => { for (let i = 0; i < 16; i++) { c.save(); c.rotate(i * TAU / 16); path("M22 0L210 22L210-22Z", "#FFF5D633", null); c.restore(); } });
+  path(`M0 ${H * 0.635}Q${W * 0.4} ${H * 0.61} ${W} ${H * 0.64}V${H}H0Z`, wash("#B4C38A", "#64844D", H * 0.61, H), "#4B623A", 3);
+  path(`M${W * 0.18} ${H * 0.67}Q${W * 0.5} ${H * 0.63} ${W * 0.82} ${H * 0.67}Q${W * 0.78} ${H * 0.74} ${W * 0.5} ${H * 0.755}Q${W * 0.22} ${H * 0.74} ${W * 0.18} ${H * 0.67}Z`, "#F5E6C4", "#C2AB7D", 3);
+  fade(0.55, () => { for (let i = 0; i < 5; i++) line(`M${W * (0.25 + i * 0.12)} ${H * 0.655}Q${W * (0.27 + i * 0.12)} ${H * 0.71} ${W * (0.25 + i * 0.12)} ${H * 0.745}`, "#D7634355", 3); });
+  const pulse = 1 + 0.08 * sin(u * 4.2);
+  heart(W / 2, H * 0.24 - 5 * Math.abs(sin(u * 2.1)), 0.95 * pulse * pop(u), red, 0.95, 0.04 * sin(u * 2));
+  // tug toy at centre
+  const tug = sin(u * 3.1) * 20;
+  const toyX = W / 2 + tug, toyY = H * 0.645 + 6 * sin(u * 5);
+  at(W * 0.22, H * 0.555, 1.72 * pop(u), 0.02 * sin(u * 3), () => bear("pofi", u, { mood: "guilty", armR: "point", armL: "down", look: 0.5 }));
+  at(W * 0.78, H * 0.555, 1.72 * pop(u, 0.1), -0.02 * sin(u * 3), () => bear("mino", u + 1, { mood: "calm", armL: "point", armR: "down", look: -0.5 }));
+  line(`M${W * 0.22 + 306} ${H * 0.555 + 136}Q${W * 0.41} ${toyY + 110} ${toyX - 50} ${toyY}`, ink, 8);
+  line(`M${W * 0.78 - 306} ${H * 0.555 + 136}Q${W * 0.59} ${toyY + 110} ${toyX + 50} ${toyY}`, ink, 8);
+  at(toyX, toyY, 1.15, tug * 0.008, () => {
+    oval(0, 0, 56, 48, "#D76343", ink, 3.4);
+    path("M-54-8Q0-26 54-8", null, "#FFF0C4", 9);
+    path("M-10 8L0-8L10 8L20-4", null, ink, 3);
+    oval(-20, -22, 13, 8, "#FFFFFF44", null);
+  });
+  // little second toy + honey pot waiting to be shared
+  at(W * 0.12, H * 0.75, 0.85 * pop(u, 0.2), -0.1, () => {
+    oval(0, 0, 38, 32, "#5FB7A5", ink, 3); oval(0, -14, 22, 12, "#F7CB5C", ink, 2.4); path("M-18 6L18 6L12 24L-12 24Z", cream, ink, 2);
+  });
+  at(W * 0.88, H * 0.75, 0.85 * pop(u, 0.25), 0.1, () => {
+    oval(0, 10, 40, 30, "#F3AF45", ink, 3); oval(0, -14, 26, 12, "#B5DAE3", ink, 2.4); path("M-16 6L16 6L12 28L-12 28Z", cream, ink, 2);
+  });
+  paper(); vignette();
+}
+
+function sahne7(u, p) {
+  sky("#F4AC9C", "#FCE6BC", 0, H * 0.8);
+  const rise = Math.min(u * 12, 95);
+  at(W * 0.19, H * 0.29 + rise, 1, 0, () => {
+    for (let i = 0; i < 10; i++) { c.save(); c.rotate(i * TAU / 10 + u * 0.05); path("M80 0L260 18L260-18Z", "#FFE7AE55", null); c.restore(); }
+    oval(0, 0, 86, 86, "#FFE7AE", null); oval(0, 0, 64, 64, gold, null);
+  });
+  for (let i = 0; i < 3; i++) cloud(((i * 430 + u * 12) % (W + 380)) - 190, H * (0.16 + 0.05 * i), 0.5, "#FFF8E6", 0.6);
+  path(`M0 ${H * 0.6}Q${W * 0.25} ${H * 0.55} ${W * 0.55} ${H * 0.6}T${W} ${H * 0.58}V${H}H0Z`, wash("#AEC78D", "#6A894F", H * 0.55, H), "#4B623A", 3);
+  tree(-30, H * 0.6, 1.0, 71, 0.02 * sin(u), true);
+  tree(W + 15, H * 0.58, 0.85, 72, 0.02 * sin(u + 1), true);
+  hut(250, H * 0.565, 0.86, "#D76343", "#F1D9A8", u);
+  path(`M${W * 0.28} ${H * 0.585}Q${W * 0.42} ${H * 0.66} ${W * 0.34} ${H}L${W * 0.56} ${H}Q${W * 0.5} ${H * 0.67} ${W * 0.32} ${H * 0.585}Z`, "#EAD9AE", "#B7A478", 2);
+  [[940, 0.66, 1.3, "#FFF0C4", 1], [790, 0.705, 1.1, "#F7CB5C", 2], [120, 0.7, 1.15, "#F4AC9C", 3], [80, 0.62, 0.9, "#FFF4D6", 4]].forEach(([x, y, s, col, sd]) => flower(x, H * y, s, u, col, sd));
+  bush(80, H * 0.745, 1.05, 73);
+  const walk = E.easeOutCubic(clamp(u / 2.4));
+  const bx = lerp(W * 0.43, W * 0.61, walk), bob = Math.abs(sin(u * 4.2)) * 10;
+  at(bx, H * 0.54 - bob, 1.75 * pop(u), 0.03 * sin(u * 4.2), () => bear("pofi", u, { mood: "happy", armL: "hug", armR: "hug", frontJar: true, jarScale: 1.02, jarGlow: 0.5 }));
+  for (let i = 0; i < 5; i++) sparkle(bx + cos(u * 1.5 + i * 1.25) * 120, H * 0.56 + sin(u * 1.8 + i * 1.25) * 90, 0.45 + 0.2 * sin(u * 5 + i), 0.75, "#FFF4BE");
+  // little birds
+  for (let i = 0; i < 3; i++) {
+    const x = (W * 0.55 + i * 90 + u * 24) % (W + 120) - 60, y = H * (0.24 + i * 0.04) + sin(u * 3 + i) * 12;
+    line(`M${x - 24} ${y}q12-16 24 0q12-16 24 0`, ink, 3.5);
+  }
+  paper(); vignette();
+}
+
+function bee(x, y, s, r, a = 1) {
+  fade(a, () => at(x, y, s, r, () => {
+    oval(-8, -10, 16, 10, "#FFFDF0", ink, 2, -0.5); oval(12, -12, 15, 9, "#FFFDF0", ink, 2, 0.4);
+    oval(0, 0, 22, 16, gold, ink, 2.6);
+    line("M-8-8V8M2-10V10", ink, 3);
+    oval(-20, -2, 8, 7, ink, null);
+    line("M-24-8q-8-14-2-22M-18-6q-4-16 2-20", ink, 1.6);
+  }));
+}
+
+function sahne8(u, p) {
+  sky("#F9DA8B", "#E9A054", 0, H);
+  at(W / 2, H * 0.53, 1, u * 0.07, () => {
+    for (let i = 0; i < 18; i++) { c.save(); c.rotate(i * TAU / 18); path("M110 0L760 46L760-46Z", i % 2 ? "#FFF4C433" : "#FFF4C41F", null); c.restore(); }
+    oval(0, 0, 340, 340, "#FFE7A044", null);
+  });
+  for (let i = 0; i < 8; i++) {
+    const a = u * 0.7 + i * 0.8;
+    sparkle(W / 2 + cos(a) * (300 + 30 * (i % 3)), H * 0.5 + sin(a * 1.2) * 400, 0.55 + 0.25 * sin(u * 4 + i), 0.65, "#FFF8D6");
+  }
+  // honey puddle / ground shadow
+  oval(W / 2, H * 0.79, 300, 36, "#B8702A44");
+  at(W / 2, H * 0.465, 2.0 * pop(u), 0.02 * sin(u * 2.2), () => bear("pofi", u, { mood: "happy", armL: "hug", armR: "hug", frontJar: true, jarScale: 1.4, jarGlow: 1 }));
+  // orbiting bees
+  for (let i = 0; i < 2; i++) {
+    const a = u * 1.6 + i * Math.PI;
+    bee(W / 2 + cos(a) * 340, H * 0.52 + sin(a * 1.4) * 230, 1.15, sin(a) * 0.3, 0.95);
+  }
+  for (let i = 0; i < 4; i++) heart(W * (0.2 + 0.2 * i), H * (0.28 + 0.08 * (i % 2)) + sin(u * 2.6 + i) * 18, 0.42 + 0.06 * sin(u * 4 + i), i % 2 ? red : "#FFF0C4", 0.8, sin(u + i) * 0.2);
+  for (let i = 0; i < 3; i++) {
+    const q = (u * 0.35 + i * 0.33) % 1;
+    fade(1 - q, () => path(`M${W * 0.72} ${H * 0.64 + q * 90}q-8 16 0 26q8-10 0-26Z`, "#F7CB5C", ink, 2));
+  }
+  paper(); vignette();
+}
+
+function sahne9(u, p) {
+  sky("#B5DAE3", "#EAF0D0", 0, H);
+  cloud(190 + u * 10, H * 0.14, 0.55, "#FFF8E6", 0.7);
+  cloud(W - 180 - u * 8, H * 0.24, 0.45, "#FFF8E6", 0.65);
+  path(`M0 ${H * 0.615}Q${W * 0.3} ${H * 0.58} ${W * 0.58} ${H * 0.62}T${W} ${H * 0.6}V${H}H0Z`, wash("#AFC68C", "#6C8C50", H * 0.58, H), "#4B623A", 3);
+  tree(-30, H * 0.6, 0.95, 91, 0.02 * sin(u + 1), true);
+  tree(W + 25, H * 0.59, 0.9, 92, 0.02 * sin(u + 2), true);
+  [[100, 0.68, 1.25, "#F4AC9C", 1], [W - 90, 0.69, 1.2, "#FFF0C4", 2], [W * 0.3, 0.72, 0.85, "#F7CB5C", 3], [W * 0.7, 0.73, 0.9, "#D76343", 4]].forEach(([x, y, s, col, sd]) => flower(x, H * y, s, u, col, sd));
+  const enter = E.easeOutBack(clamp(u / 1.25));
+  const mx = lerp(W * 1.02, W * 0.71, enter);
+  at(W * 0.33, H * 0.555, 1.85 * pop(u), 0.025 * sin(u * 7), () => bear("pofi", u, { mood: "startled", armL: "hug", armR: "hug", frontJar: true, jarScale: 0.9, look: 1 }));
+  // surprise marks
+  for (let i = 0; i < 3; i++) fade(0.8, () => line(`M${W * 0.17 - i * 30} ${H * 0.28 - i * 34 + sin(u * 7 + i) * 8}l-22 -34`, ink, 6));
+  at(mx, H * 0.56 + Math.abs(sin(u * 5)) * 8, 1.78, 0.02 * sin(u * 5), () => bear("mino", u, { mood: "happy", armR: "wave", armL: "down" }));
+  fade(clamp(1 - u / 0.7), () => { for (let i = 0; i < 3; i++) line(`M${mx + 140 + i * 36} ${H * 0.47 + i * 42}l60 -14`, "#FFF8DE", 6); });
+  for (let i = 0; i < 3; i++) sparkle(W * (0.18 + 0.1 * i), H * (0.25 + 0.05 * (i % 2)) + sin(u * 3 + i) * 10, 0.45, 0.7, "#FFF8D6");
+  paper(); vignette();
+}
+
+function sahne10(u, p) {
+  sky("#B5DAE3", "#EEF0C9", 0, H);
+  cloud(200 + u * 7, H * 0.13, 0.55, "#FFF8E6", 0.65);
+  path(`M0 ${H * 0.62}Q${W * 0.35} ${H * 0.59} ${W * 0.62} ${H * 0.63}T${W} ${H * 0.61}V${H}H0Z`, wash("#B4C98E", "#6F8E52", H * 0.59, H), "#4B623A", 3);
+  tree(W - 40, H * 0.6, 0.85, 101, 0.018 * sin(u + 1), true);
+  // breakfast table between them
+  at(W / 2, H * 0.705, 1.05 * pop(u, 0.1), 0, () => {
+    rect(-150, -22, 300, 24, "#A86E47", ink, 3);
+    rect(-122, 2, 18, 96, "#8C5A3C", ink, 3); rect(104, 2, 18, 96, "#8C5A3C", ink, 3);
+    for (const x of [-72, 72]) {
+      oval(x, -32, 48, 16, "#FFF4D6", ink, 3);
+      oval(x, -46, 37, 13, "#F3AF45", ink, 2.4);
+      path(`M${x - 26} -40q26 10 52 0`, null, "#D76343", 4);
+    }
+    for (let i = 0; i < 4; i++) fade(0.6, () => line(`M${-62 + i * 40} -72q-10-24 4-40`, "#FFFFFF", 4));
+  });
+  at(W * 0.23, H * 0.56, 1.85 * pop(u), 0.015 * sin(u * 5), () => bear("pofi", u, { mood: "guilty", armL: "hug", armR: "hug", frontJar: true, jarScale: 0.88, look: 1 }));
+  at(W * 0.77, H * 0.57, 1.9 * pop(u, 0.08), -0.02 * sin(u * 3), () => bear("mino", u, { mood: "happy", armL: "point", armR: "chest" }));
+  // speech bubble above Mino
+  const bs = pop(u, 0.15) * (1 + 0.025 * sin(u * 5));
+  at(W * 0.75, H * 0.31, bs, 0.02 * sin(u * 4), () => {
+    path("M-60 98Q-16 140 18 100", "#FFF8E6", ink, 4);
+    oval(0, 0, 212, 112, "#FFF8E6", ink, 4);
+    line("M-168-36Q-92-82 8-80", "#FFFFFF", 6);
+    st.drawText("Kahvaltı?", 0, 3, { size: 58, weight: 800, color: ink, align: "center", baseline: "middle" });
+  });
+  for (let i = 0; i < 3; i++) sparkle(W * (0.12 + 0.07 * i), H * (0.2 + 0.05 * i), 0.45, 0.7, "#FFF8D6");
+  paper(); vignette();
+}
+
+function sahne11(u, p) {
+  sky("#C9DCA8", "#9BB57D", 0, H);
+  cloud(170 + u * 6, H * 0.12, 0.5, "#FFF8E6", 0.6);
+  path(`M0 ${H * 0.63}Q${W * 0.35} ${H * 0.6} ${W * 0.65} ${H * 0.64}T${W} ${H * 0.615}V${H}H0Z`, wash("#AFC68C", "#64884F", H * 0.6, H), "#4B623A", 3);
+  tree(-30, H * 0.61, 0.95, 111, 0.02 * sin(u + 1), true);
+  tree(W - 30, H * 0.6, 0.8, 112, 0.02 * sin(u + 2), true);
+  bush(140, H * 0.76, 1.1, 113);
+  [[90, 0.68, 1.15, "#FFF0C4", 1], [W - 90, 0.69, 1.1, "#F4AC9C", 2], [W * 0.63, 0.73, 0.85, "#F7CB5C", 3]].forEach(([x, y, s, col, sd]) => flower(x, H * y, s, u, col, sd));
+  // Mino in the background, puzzled
+  at(W * 0.83, H * 0.605 + 6 * sin(u * 2), 1.32 * pop(u, 0.1), -0.03, () => bear("mino", u + 1, { mood: "startled", armL: "chest", look: -1 }));
+  at(W * 0.42, H * 0.575, 2.15 * pop(u), 0.035 * sin(u * 8), () => bear("pofi", u, { mood: "guilty", armL: "behind", armR: "behind", behindJar: true, look: 1 }));
+  // sweat drop
+  const sw = (u * 0.8) % 1;
+  fade(1 - sw * 0.6, () => path(`M${W * 0.56} ${H * 0.4 + sw * 70}q-13 24 0 38q13-14 0-38Z`, "#B5DAE3", ink, 2.5));
+  // motion lines behind back
+  for (let i = 0; i < 3; i++) fade(0.7, () => line(`M${W * 0.05 + i * 18} ${H * 0.58 + i * 32}q-18 34 2 62`, "#FFF8DE", 5));
+  for (let i = 0; i < 3; i++) {
+    const q = ((u * 0.7 + i * 0.33) % 1);
+    sparkle(W * 0.19 + sin(u * 4 + i) * 8, H * (0.55 - q * 0.1), 0.45, 0.7, "#FFF4BE");
+  }
+  paper(); vignette();
+}
+
+function sahne12(u, p) {
+  sky("#F4AC9C", "#E4825D", 0, H);
+  at(W / 2, H * 0.5, 1, u * 0.1, () => {
+    for (let i = 0; i < 16; i++) { c.save(); c.rotate(i * TAU / 16); path("M120 0L800 48L800-48Z", i % 2 ? "#FFE0B044" : "#FFE0B022", null); c.restore(); }
+    oval(0, 0, 390, 390, "#FFE7AE33", null);
+  });
+  path(`M0 ${H * 0.635}Q${W * 0.4} ${H * 0.61} ${W} ${H * 0.64}V${H}H0Z`, wash("#DCA070", "#9E5A49", H * 0.61, H), "#6E3E38", 3);
+  for (const [x, y] of [[100, 0.71], [W - 100, 0.715], [W * 0.19, 0.6], [W * 0.83, 0.6]]) flower(x, H * y, 1.1, u, "#FFF0C4", x);
+  // jagged burst behind Pofi
+  const bs = 1 + 0.03 * sin(u * 6);
+  at(W / 2, H * 0.51, bs, -u * 0.05, () => {
+    let d = "";
+    for (let i = 0; i < 28; i++) {
+      const a = i * TAU / 28, r = i % 2 ? 400 : 470;
+      d += `${i ? "L" : "M"}${cos(a) * r} ${sin(a) * r * 0.85}`;
+    }
+    path(d + "Z", "#FFF4C455", "#B94E3855", 4);
+  });
+  const shake = 3 * sin(u * 17);
+  at(W / 2 + shake, H * 0.47, 2.15 * pop(u), 0.02 * sin(u * 5), () => bear("pofi", u, { mood: "proud", armL: "hug", armR: "hug", frontJar: true, jarScale: 1.05, jarGlow: 1, look: 0.4 }));
+  // sparkles guarding the jar
+  for (let i = 0; i < 8; i++) {
+    const a = u * 0.9 + i * 0.8;
+    sparkle(W / 2 + cos(a) * (280 + 20 * (i % 3)), H * 0.66 + sin(a * 1.3) * 190, 0.45 + 0.2 * sin(u * 6 + i), 0.85, i % 2 ? "#FFF8D6" : "#FFD772");
+  }
+  for (let i = 0; i < 3; i++) fade(0.7, () => line(`M${W * (0.12 + i * 0.08)} ${H * (0.28 + i * 0.06)}l-34 -30`, "#FFF0C4", 7));
+  for (let i = 0; i < 3; i++) fade(0.7, () => line(`M${W * (0.88 - i * 0.08)} ${H * (0.28 + i * 0.06)}l34 -30`, "#FFF0C4", 7));
+  paper(); vignette();
+  st.drawText("Benim!", W / 2, H * 0.155, { size: 122, weight: 900, color: "#FFF4C4", align: "center", strokeColor: ink, strokeWidth: 11, alpha: clamp(u / 0.25) });
+}
+
+function sahne13(u, p) {
+  sky("#86AEA2", "#C9DFD8", 0, H);
+  cloud(170 + u * 5, H * 0.14, 0.5, "#F4FBF4", 0.55);
+  cloud(W - 170 - u * 4, H * 0.24, 0.42, "#F4FBF4", 0.5);
+  path(`M0 ${H * 0.64}Q${W * 0.35} ${H * 0.61} ${W * 0.64} ${H * 0.64}T${W} ${H * 0.62}V${H}H0Z`, wash("#9EBF9E", "#5C8265", H * 0.61, H), "#3F5C48", 3);
+  tree(W - 35, H * 0.615, 0.85, 131, 0.015 * sin(u + 1), true);
+  bush(170, H * 0.78, 0.95, 132, "#5E8C6A");
+  [[70, 0.69, 1.1, "#FFF4D6", 1], [W - 80, 0.7, 1.05, "#F4AC9C", 2], [W * 0.82, 0.75, 0.85, "#F7CB5C", 3]].forEach(([x, y, s, col, sd]) => flower(x, H * y, s, u, col, sd));
+  // Pofi watching from the side, jar in arms
+  at(W * 0.17, H * 0.57, 1.35 * pop(u, 0.05), 0.02 * sin(u * 2), () => bear("pofi", u, { mood: "guilty", armL: "hug", armR: "hug", frontJar: true, jarScale: 0.78, jarGlow: 0.2, look: 1 }));
+  const calm = u > 2.15;
+  at(W * 0.55, H * 0.525, 2.3 * pop(u), 0.015 * sin(u * 2.2), () => bear("mino", u, { mood: calm ? "calm" : "sad", armL: "chest", armR: "chest" }));
+  // tear drops
+  if (!calm) for (let i = 0; i < 2; i++) {
+    const q = ((u * 0.55 + i * 0.37) % 1);
+    fade(sin(Math.PI * q), () => path(`M${W * 0.612} ${H * 0.49 + q * 110}q-10 19 0 30q10-12 0-30Z`, "#B5DAE3", ink, 2.4));
+  }
+  // small comfort heart once Mino gently smiles
+  const ha = clamp((u - 2.0) / 0.6);
+  heart(W * 0.74, H * 0.34 - 10 * Math.abs(sin(u * 2.4)), 0.62 * pop(clamp(u - 2.0), 0), "#F4AC9C", ha * 0.9, 0.08 * sin(u * 3));
+  for (let i = 0; i < 4; i++) {
+    const x = ((W * 0.15 + i * 250 + u * 22) % (W + 80)) - 40, y = H * (0.25 + 0.07 * i) + sin(u * 1.6 + i) * 26;
+    fade(0.75, () => at(x, y, 0.8, sin(u * 2 + i) * 0.5, () => { path("M-22 0Q0-18 22 0Q0 10-22 0Z", "#A8C08A", "#5C7A4A", 2); line("M-22 0L20 0", "#5C7A4A", 1.5); }));
+  }
+  paper(); vignette();
+}
+
+function swingset(x, y, s, t) {
+  at(x, y, s, 0, () => {
+    oval(0, 8, 180, 18, "#3E4A3033");
+    const frame = "#A5654A", dark = "#6E4434";
+    line("M-150 0L-108-270L-82-270L-120 0M150 0L108-270L82-270L120 0M-108-270H108", dark, 17);
+    line("M-150 0L-108-270L-82-270L-120 0M150 0L108-270L82-270L120 0M-108-270H108", frame, 11);
+    line("M-108-270L-20-8M108-270L20-8", dark, 8);
+    for (const [ox, ph] of [[-52, 0], [52, 1.6]]) {
+      const a = 0.34 * sin(t * 1.7 + ph);
+      at(ox, -270, 1, a, () => {
+        line("M-22 0V212M22 0V212", dark, 3.5);
+        line("M-22 0V212M22 0V212", "#D7C08B", 1.8);
+        rect(-36, 208, 72, 17, "#D76343", ink, 3);
+        oval(-20, 216, 5, 4, "#FFF0C4", null);
+      });
+    }
+  });
+}
+
+function sahne14(u, p) {
+  sky("#F4C99C", "#B7C89C", 0, H);
+  at(W * 0.18, H * 0.24, 1, 0, () => { oval(0, 0, 88, 88, "#FFE7AE", null); oval(0, 0, 64, 64, gold, null); });
+  cloud(((W * 0.72 + u * 7) % (W + 380)) - 190, H * 0.18, 0.52, "#FFF8E6", 0.65);
+  cloud(((W * 0.25 + u * 5) % (W + 380)) - 190, H * 0.11, 0.42, "#FFF8E6", 0.6);
+  path(`M0 ${H * 0.58}Q${W * 0.35} ${H * 0.54} ${W * 0.65} ${H * 0.58}T${W} ${H * 0.56}V${H}H0Z`, wash("#BCCB92", "#6D8C50", H * 0.54, H), "#4B623A", 3);
+  // distant trees drifting a little as we follow Mino
+  const pan = p * 40;
+  tree(-50 - pan * 0.3, H * 0.59, 0.95, 141, 0.018 * sin(u + 1), true);
+  tree(W + 25 - pan * 0.2, H * 0.575, 0.85, 142, 0.018 * sin(u + 2), true);
+  tree(W * 0.34 - pan, H * 0.56, 0.5, 143, 0.012 * sin(u + 3), true);
+  // winding path to playground
+  path(`M${W * 0.1} ${H}Q${W * 0.42} ${H * 0.78} ${W * 0.58} ${H * 0.66}Q${W * 0.7} ${H * 0.6} ${W * 0.82} ${H * 0.62}L${W * 0.9} ${H * 0.63}Q${W * 0.72} ${H * 0.67} ${W * 0.63} ${H * 0.78}Q${W * 0.52} ${H * 0.93} ${W * 0.5} ${H}Z`, "#EAD9AE", "#B7A478", 3);
+  swingset(W * 0.73, H * 0.61, 1.12, u);
+  bush(W - 25, H * 0.7, 0.92, 144);
+  [[60, 0.69, 1.1, "#FFF0C4", 1], [W * 0.47, 0.715, 0.9, "#F4AC9C", 2], [W - 60, 0.74, 1.0, "#F7CB5C", 3]].forEach(([x, y, s, col, sd]) => flower(x, H * y, s, u, col, sd));
+  // Pofi in the foreground, holding the jar, watching Mino go
+  const soften = clamp((u - 3.6) / 1.5);
+  at(W * 0.26, H * 0.545 + 4 * sin(u * 1.8), 1.95 * pop(u), 0.02 * sin(u * 1.8), () => bear("pofi", u, { mood: soften > 0.5 ? "calm" : "guilty", armL: "hug", armR: "hug", frontJar: true, jarScale: 0.84, jarGlow: 0.15, look: 1 }));
+  // Mino walks toward the playground
+  const walk = E.easeInOutCubic(clamp(u / 5.5));
+  const mx = lerp(W * 0.55, W * 0.76, walk), my = H * 0.575;
+  const step = sin(u * 4.8);
+  at(mx, my - Math.abs(step) * 10, 1.68, 0.025 * step, () => bear("mino", u, { mood: "calm", armL: "down", armR: "down" }));
+  // tiny heart of hope between them
+  const ha = clamp((u - 4.8) / 1.2);
+  heart(W * 0.44, H * 0.36 - 8 * Math.abs(sin(u * 2)), 0.44 * pop(clamp(u - 4.8), 0), "#F4AC9C", ha * 0.85, 0.12 * sin(u * 2));
+  for (let i = 0; i < 3; i++) {
+    const x = ((W * 0.6 + i * 120 + u * 18) % (W + 100)) - 50, y = H * (0.22 + 0.05 * i) + sin(u * 2 + i) * 16;
+    line(`M${x - 22} ${y}q11-15 22 0q11-15 22 0`, ink, 3.2);
+  }
+  for (let i = 0; i < 4; i++) {
+    const q = ((u * 0.13 + i * 0.25) % 1);
+    fade(0.7 * (1 - q), () => at(W * (0.1 + i * 0.22) + sin(u + i) * 40, H * (0.6 - q * 0.25), 0.6, u + i, () => { path("M-20 0Q0-16 20 0Q0 9-20 0Z", "#9BB57A", "#5C7A4A", 2); }));
+  }
+  paper(); vignette();
+}
+
+const sahneler = [sahne1, sahne2, sahne3, sahne4, sahne5, sahne6, sahne7, sahne8, sahne9, sahne10, sahne11, sahne12, sahne13, sahne14];
+st.start((t) => {
+  let i = CUMLELER.findLastIndex((x) => t >= x.start - 0.2); if (i < 0) i = 0;
+  const bas = i ? CUMLELER[i].start - 0.2 : 0, son = i + 1 < CUMLELER.length ? CUMLELER[i + 1].start - 0.2 : SURE;
+  c.save();
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, st.W, st.H);
+  W = st.W; H = st.H; P = st.isPortrait;
+  sahneler[i](Math.max(0, t - bas), clamp((t - bas) / (son - bas)));
+  c.restore();
+  drawStyledCaptions(st, t, ALTYAZI, "cinema_yellow", { size: st.isPortrait ? 46 : 40 });
+});
+</script></body></html>
