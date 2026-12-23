@@ -1,5 +1,7 @@
 # Telefondan sohbet ederek video üretme botu.
-# Kullanım: repoda yeni bir "Issue" aç ve istediğin videoyu yaz. Düzeltme için aynı konuya yorum yaz.
+# Kullanım: repoda yeni bir "Issue" aç ve istediğin videoyu yaz. Bot önce seçenekleri sorar.
+# Cevabını veya düzeltme isteğini aynı konuya yorum olarak yaz.
+# Sorusuz başlatmak için isteğine "sormadan yap", yeniden soru için yoruma "soru sor" yaz.
 name: Video
 
 on:
@@ -26,7 +28,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NO: ${{ github.event.issue.number }}
         run: |
-          gh issue comment "$NO" -R "$GITHUB_REPOSITORY" --body "🎬 Aldım, hazırlıyorum. Bitince buraya yazacağım, bu sayfayı kapatabilirsin. [Canlı durum]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          gh issue comment "$NO" -R "$GITHUB_REPOSITORY" --body "🎬 Aldım, bakıyorum. Cevabım buraya gelecek, bu sayfayı kapatabilirsin. [Canlı durum]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
 
   uret:
     needs: karsila
@@ -44,6 +46,17 @@ jobs:
           path: depo
           persist-credentials: false
 
+      - name: Mod sec
+        id: mod
+        env:
+          OLAY: ${{ github.event_name }}
+          METIN: ${{ github.event.comment.body || format('{0} {1}', github.event.issue.title, github.event.issue.body) }}
+        run: |
+          MOD=video
+          if [ "$OLAY" = issues ] && ! grep -qi "sormadan" <<< "$METIN"; then MOD=soru; fi
+          if [ "$OLAY" = issue_comment ] && grep -qi "soru sor" <<< "$METIN"; then MOD=soru; fi
+          echo "mod=$MOD" >> "$GITHUB_OUTPUT"
+
       - name: Konusmayi oku
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,10 +70,14 @@ jobs:
           } > is/konusma.md
 
       - name: Kurulum
+        env:
+          MOD: ${{ steps.mod.outputs.mod }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-inter fonts-liberation fonts-noto-color-emoji
-          pip install -q --break-system-packages edge-tts numpy scipy pillow
+          if [ "$MOD" = video ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg fonts-inter fonts-liberation fonts-noto-color-emoji
+            pip install -q --break-system-packages edge-tts numpy scipy pillow
+          fi
           git clone -q --filter=blob:none --no-checkout https://github.com/doorlessai/explainer-video motor
           git -C motor sparse-checkout set core styles
           git -C motor checkout -q 54a75ec737d3f184998b5efeff1e823d6253c048
@@ -76,83 +93,176 @@ jobs:
           cp is/konusma.md motor/konusma.md
 
           cat > motor/seslendir.py <<'PY'
-          """proje/anlatim.txt + proje/ayar.json -> proje/ses.wav + proje/zaman.js"""
-          import asyncio, json, os, re, subprocess, sys, time
-          import edge_tts
+          """proje/anlatim.txt + proje/ayar.json -> proje/ses.wav + proje/zaman.js
+          python3 seslendir.py      : hizli taslak (edge-tts)
+          python3 seslendir.py son  : ses "gemini-..." ise ve anahtar varsa taslagi Gemini sesiyle degistirir"""
+          import asyncio, base64, difflib, json, os, re, subprocess, sys, time, urllib.request
 
-          SESLER = {"tr": "tr-TR-AhmetNeural", "tr-kadin": "tr-TR-EmelNeural",
-                    "en": "en-US-ChristopherNeural", "en-kadin": "en-US-AriaNeural"}
+          SESLER = {"andrew": "en-US-AndrewMultilingualNeural", "brian": "en-US-BrianMultilingualNeural",
+                    "ava": "en-US-AvaMultilingualNeural", "emma": "en-US-EmmaMultilingualNeural",
+                    "ahmet": "tr-TR-AhmetNeural", "emel": "tr-TR-EmelNeural"}
+          GEMINI = {"gemini-erkek": ("Charon", "andrew"), "gemini-kadin": ("Sulafat", "ava")}
           BASLA = 0.25  # mix_master.py sesi bu kadar geç başlatır
           os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "proje"))
           ayar = json.load(open("ayar.json", encoding="utf-8"))
-          ses = SESLER.get(ayar.get("ses", "tr"), ayar.get("ses", "tr"))
-          hiz = ayar.get("hiz", "+0%")
+          secim = str(ayar.get("ses", "andrew")).strip()
           metin = " ".join(open("anlatim.txt", encoding="utf-8").read().split())
 
-          async def konus():
-              kelimeler = []
-              with open("ses.mp3", "wb") as f:
-                  async for p in edge_tts.Communicate(metin, ses, rate=hiz, boundary="WordBoundary").stream():
-                      if p["type"] == "audio":
-                          f.write(p["data"])
-                      elif p["type"] == "WordBoundary":
-                          b = p["offset"] / 1e7 + BASLA
-                          kelimeler.append([p["text"], b, b + p["duration"] / 1e7])
-              return kelimeler
 
-          for deneme in range(4):
-              try:
-                  kelimeler = asyncio.run(konus())
-                  if kelimeler:
-                      break
-              except Exception as e:
-                  print("seslendirme hatasi:", e, file=sys.stderr)
-              time.sleep(5 * (deneme + 1))
-          else:
+          def sade(k):
+              return re.sub(r"\W", "", k.replace("İ", "i").replace("I", "ı").lower())
+
+
+          def taslak(ad):
+              """edge-tts; kelime zamanlarini servis verir."""
+              import edge_tts
+
+              async def konus():
+                  kelimeler = []
+                  with open("ham", "wb") as f:
+                      async for p in edge_tts.Communicate(metin, ad, rate=ayar.get("hiz", "+0%"), boundary="WordBoundary").stream():
+                          if p["type"] == "audio":
+                              f.write(p["data"])
+                          elif p["type"] == "WordBoundary":
+                              b = p["offset"] / 1e7
+                              kelimeler.append([p["text"], b, b + p["duration"] / 1e7])
+                  return kelimeler
+
+              for deneme in range(4):
+                  try:
+                      kelimeler = asyncio.run(konus())
+                      if kelimeler:
+                          return kelimeler
+                  except Exception as e:
+                      print("seslendirme hatasi:", e, file=sys.stderr)
+                  time.sleep(5 * (deneme + 1))
               sys.exit("Seslendirme servisine ulasilamadi.")
 
-          # Servis noktalamayi atar; kelimeleri asil metindeki yerlerine oturt.
-          yer, parcalar = 0, []
-          for k, b, s in kelimeler:
-              i = metin.find(k, yer)
-              if i < 0:
-                  i = yer
-              parcalar.append([i, b, s])
-              yer = i + len(k)
-          for n, p in enumerate(parcalar):
-              son = parcalar[n + 1][0] if n + 1 < len(parcalar) else len(metin)
-              p.append(metin[p[0]:son].strip())
 
-          def grupla(bitti):
-              cikti, grup = [], []
-              for p in parcalar:
-                  grup.append(p)
-                  if bitti(grup):
-                      cikti.append(grup); grup = []
-              if grup:
-                  cikti.append(grup)
-              return [{"start": round(g[0][1], 2), "end": round(g[-1][2] + 0.12, 2),
-                       "text": " ".join(x[3] for x in g)} for g in cikti]
+          def gemini(ad):
+              govde = {
+                  "model": "gemini-3.8-flash-tts",
+                  "input": [{"type": "user_input", "content": [{"type": "text", "text": metin, "annotations": [
+                      {"type": "speech_metadata", "style": ayar.get("ses_tarzi") or "warm, natural Turkish storyteller, like talking to a friend"}]}]}],
+                  "response_format": {"type": "audio"},
+                  "generation_config": {"speech_config": [{"voice": ad}]},
+              }
+              istek = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/interactions", json.dumps(govde).encode(),
+                                             {"Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"]})
+              for deneme in range(3):
+                  try:
+                      cevap = json.load(urllib.request.urlopen(istek, timeout=240))
+                      break
+                  except urllib.error.HTTPError as e:
+                      hata = e.read().decode(errors="replace")[:400]
+                      if e.code not in (429, 500, 503) or deneme == 2:
+                          raise RuntimeError(f"Gemini {e.code}: {hata}")
+                      time.sleep(25)
+              ses = [c for adim in cevap["steps"] for c in adim.get("content", []) if c.get("type") == "audio"][-1]
+              with open("ham", "wb") as f:
+                  f.write(base64.b64decode(ses["data"]))
+              return hizala("ham")
 
-          cumleler = grupla(lambda g: re.search(r"[.!?…]$", g[-1][3]))
-          altyazi = grupla(lambda g: len(g) >= 7 or re.search(r"[.!?…]$", g[-1][3])
-                           or (len(g) >= 4 and re.search(r"[,;:]$", g[-1][3])))
-          for i in range(len(altyazi) - 1, 0, -1):  # tek kelimelik satir birakma
-              a, b = altyazi[i - 1], altyazi[i]
-              if len(b["text"].split()) < 3 and not re.search(r"[.!?…]$", a["text"]):
-                  a["text"] += " " + b["text"]; a["end"] = b["end"]; del altyazi[i]
-          for liste in (cumleler, altyazi):
-              for a, b in zip(liste, liste[1:]):
-                  a["end"] = min(a["end"], b["start"])
-          subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "ses.mp3", "-ar", "48000", "-ac", "2", "ses.wav"], check=True)
-          os.remove("ses.mp3")
-          sure = round(kelimeler[-1][2] + 1.5, 2)
-          with open("zaman.js", "w", encoding="utf-8") as f:
-              f.write("// seslendir.py uretir, elle degistirme\n")
-              f.write(f"export const SURE = {sure};\n")
-              f.write("export const CUMLELER = " + json.dumps(cumleler, ensure_ascii=False, indent=1) + ";\n")
-              f.write("export const ALTYAZI = " + json.dumps(altyazi, ensure_ascii=False, indent=1) + ";\n")
-          print(open("zaman.js", encoding="utf-8").read())
+
+          def hizala(dosya):
+              """Zaman bilgisi olmayan seste kelimelerin yerini bulur."""
+              import numpy as np
+              from faster_whisper import WhisperModel
+
+              pcm = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", dosya, "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
+                                   check=True, stdout=subprocess.PIPE).stdout
+              ses = np.frombuffer(pcm, np.float32).copy()
+              model = WhisperModel("small", device="cpu", compute_type="int8")
+              parcalar, _ = model.transcribe(ses, language=ayar.get("dil", "tr"), word_timestamps=True, initial_prompt=metin[:400])
+              duyulan = [(sade(k.word), k.start, k.end) for p in parcalar for k in p.words]
+              asil = metin.split()
+              zaman = [None] * len(asil)
+              es = difflib.SequenceMatcher(None, [sade(k) for k in asil], [k[0] for k in duyulan], autojunk=False)
+              for i, j, n in es.get_matching_blocks():
+                  for k in range(n):
+                      zaman[i + k] = duyulan[j + k][1:]
+              bulunan = sum(z is not None for z in zaman)
+              print(f"hizalama: {bulunan}/{len(asil)} kelime")
+              if bulunan < 0.5 * len(asil):
+                  raise RuntimeError("Ses metinle eslesmedi.")
+              i = 0
+              while i < len(asil):  # eslesmeyen kelimeleri komsularinin arasina yay
+                  if zaman[i] is None:
+                      j = i
+                      while j < len(asil) and zaman[j] is None:
+                          j += 1
+                      bas = zaman[i - 1][1] if i else 0.0
+                      son = zaman[j][0] if j < len(asil) else max(bas + 0.3, len(ses) / 16000 - 0.2)
+                      adim = max(son - bas, 0) / (j - i)
+                      for k in range(i, j):
+                          zaman[k] = (bas + adim * (k - i), bas + adim * (k - i + 1))
+                      i = j
+                  i += 1
+              return [[k, z[0], z[1]] for k, z in zip(asil, zaman)]
+
+
+          def yaz(kelimeler):
+              # Servis noktalamayi atabilir; kelimeleri asil metindeki yerlerine oturt.
+              yer, parcalar = 0, []
+              for k, b, s in kelimeler:
+                  i = metin.find(k, yer)
+                  if i < 0:
+                      i = yer
+                  parcalar.append([i, b + BASLA, s + BASLA])
+                  yer = i + len(k)
+              for n, p in enumerate(parcalar):
+                  son = parcalar[n + 1][0] if n + 1 < len(parcalar) else len(metin)
+                  p.append(metin[p[0]:son].strip())
+
+              def grupla(bitti):
+                  cikti, grup = [], []
+                  for p in parcalar:
+                      grup.append(p)
+                      if bitti(grup):
+                          cikti.append(grup); grup = []
+                  if grup:
+                      cikti.append(grup)
+                  return [{"start": round(g[0][1], 2), "end": round(g[-1][2] + 0.12, 2),
+                           "text": " ".join(x[3] for x in g)} for g in cikti]
+
+              cumleler = grupla(lambda g: re.search(r"[.!?…]$", g[-1][3]))
+              altyazi = grupla(lambda g: len(g) >= 7 or re.search(r"[.!?…]$", g[-1][3])
+                               or (len(g) >= 4 and re.search(r"[,;:]$", g[-1][3])))
+              for i in range(len(altyazi) - 1, 0, -1):  # tek kelimelik satir birakma
+                  a, b = altyazi[i - 1], altyazi[i]
+                  if len(b["text"].split()) < 3 and not re.search(r"[.!?…]$", a["text"]):
+                      a["text"] += " " + b["text"]; a["end"] = b["end"]; del altyazi[i]
+              for liste in (cumleler, altyazi):
+                  for a, b in zip(liste, liste[1:]):
+                      a["end"] = min(a["end"], b["start"])
+              subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "ham", "-ar", "48000", "-ac", "2", "ses.wav"], check=True)
+              os.remove("ham")
+              sure = round(parcalar[-1][2] + 1.25, 2)
+              with open("zaman.js", "w", encoding="utf-8") as f:
+                  f.write("// seslendir.py uretir, elle degistirme\n")
+                  f.write(f"export const SURE = {sure};\n")
+                  f.write("export const CUMLELER = " + json.dumps(cumleler, ensure_ascii=False, indent=1) + ";\n")
+                  f.write("export const ALTYAZI = " + json.dumps(altyazi, ensure_ascii=False, indent=1) + ";\n")
+              print(open("zaman.js", encoding="utf-8").read())
+
+
+          if __name__ == "__main__":
+              if sys.argv[1:] != ["son"]:
+                  ad = GEMINI.get(secim, (0, "andrew"))[1] if secim.startswith("gemini-") else secim
+                  yaz(taslak(SESLER.get(ad, ad if "Neural" in ad else SESLER["andrew"])))
+              elif secim.startswith("gemini-"):
+                  not_ = ""
+                  if not os.environ.get("GEMINI_API_KEY"):
+                      not_ = "Gemini sesi için anahtar ekli değil, bu yüzden Andrew/Ava sesini kullandım."
+                  else:
+                      try:
+                          yaz(gemini(GEMINI.get(secim, (secim[7:],))[0]))
+                      except Exception as e:
+                          print("Gemini kullanilamadi:", e, file=sys.stderr)
+                          not_ = "Gemini sesine şu an ulaşılamadı (günlük ücretsiz sınır dolmuş olabilir), bu yüzden Andrew/Ava sesini kullandım."
+                  if not_:
+                      with open("yanit.md", "a", encoding="utf-8") as f:
+                          f.write("\n\nℹ️ " + not_ + "\n")
           PY
 
           cat > motor/uret.mjs <<'JS'
@@ -244,13 +354,19 @@ jobs:
           proje/index.html zaten varsa bu bir düzeltmedir: yalnızca isteneni değiştir, kalanını koru.
           Kullanıcı yalnızca soru sorduysa cevabı proje/yanit.md dosyasına yaz, boş bir proje/video-yok dosyası oluştur ve bitir.
 
+          SEN daha önce seçenek sorduysan kullanıcının cevabını (ör. "1 A dikey 30") o seçeneklerle eşleştir: sayı sahne fikri, harf ses.
+          Söylemediği konularda ve "başla" dediğinde ilk mesajındaki isteğe uy; o da yoksa 1. fikri ve önerilen sesi kullan.
+
           Sırayla:
           1. styles/ altındaki 132 stilden konuya en uygun olanı seç (styles/INDEX.md). Kullanıcı stil söylediyse onu kullan.
              O stilin STYLE.md dosyasını ve demo/index.html dosyasının ilk 250 satırını oku. Renk, tipografi ve çizim tekniğini örnek al,
-             içeriği kopyalama. Uzun base64 satırlarını okuma. Karmaşık 3B yerine Canvas 2B çizimi tercih et; 3B yalnızca istenirse.
-          2. proje/ayar.json yaz: {"oran": "16:9" veya "9:16", "ses": "tr", "hiz": "+0%", "stil": "stil-adi"}.
-             Shorts, Reels, TikTok ya da dikey denirse 9:16. Ses: tr, tr-kadin, en, en-kadin veya tam edge-tts ses adı.
+             içeriği kopyalama. Uzun base64 satırlarını okuma. Stili sen seçiyorsan Canvas 2B olanları tercih et; kullanıcı 3B bir stil seçtiyse Three.js ile 3B yap.
+          2. proje/ayar.json yaz: {"oran": "16:9" veya "9:16", "ses": "andrew", "ses_tarzi": "", "dil": "tr", "hiz": "+0%", "stil": "stil-adi"}.
+             Shorts, Reels, TikTok ya da dikey denirse 9:16. ses: andrew, brian (erkek), ava, emma (kadın), gemini-erkek, gemini-kadin.
+             Hepsi Türkçe ve diğer dilleri konuşur. ses_tarzi: Gemini için İngilizce kısa okuma tarifi. Ör. "excited, playful, like telling a friend a secret".
+             Önceki sürümde ses "tr" veya "tr-kadin" ise andrew veya ava yap.
           3. proje/anlatim.txt yaz: yalnızca okunacak metin. Kullanıcının dilinde, doğal, doğru bilgilerle.
+             Konuşur gibi yaz: kısa cümleler, soru, doğal geçişler; sayıları ve kısaltmaları okunduğu gibi yazıyla yaz.
              İlk cümle merak uyandırsın. Süre söylenmediyse 25-35 saniye (yaklaşık 60-75 kelime). Emin olmadığın rakamı yazma.
           4. `python3 seslendir.py` çalıştır. ses.wav ve zaman.js (SURE, CUMLELER, ALTYAZI) üretir. Metin değişirse tekrar çalıştır.
           5. proje/index.html yaz. Her cümle için anlattığı şeyi GÖSTEREN ayrı bir görsel sahne çiz: nesneler, karakterler, haritalar,
@@ -281,6 +397,7 @@ jobs:
              - Görüntü yalnızca t'ye bağlı olsun. Math.random, Date.now, setTimeout kullanma.
              - Tuval 16:9'da 1920x1080, 9:16'da 1080x1920. st.W, st.H, st.isPortrait kullan. Nesneler büyük olsun ve kareyi doldursun.
              - Yazılar st.drawText(metin, x, y, {size, weight, color, align, maxWidth}) ile; en az 40 px. Sahne başına en çok bir kısa başlık.
+             - Ses sonradan değişebilir: events zamanlarını da CUMLELER[i].start + küçük fark olarak yaz, sabit saniye yazma.
              - Alttaki %18'i altyazıya boş bırak. Yazılar üst üste binmesin.
              - Her sahnede sürekli hareket olsun ve sahne ilk 0,6 saniyede belirsin.
              - İnternetten dosya çekme; her şeyi kodla çiz.
@@ -291,7 +408,58 @@ jobs:
           7. proje/yanit.md yaz: kullanıcıya kendi dilinde 2-4 kısa cümle; ne yaptığını ve hangi stili seçtiğini söyle. Reklam veya link ekleme.
           MD
 
+          cat > motor/SORU.md <<'MD'
+          konusma.md dosyasını oku. Kullanıcı bir video istiyor; başlamadan önce ona 3 farklı sahne fikri sunacaksın.
+          styles/INDEX.md dosyasından konuya uyan 3 farklı stil seç. Video yapma, başka dosyaya dokunma.
+          Yalnızca proje/yanit.md dosyasını, kullanıcının dilinde, tam bu biçimde yaz:
+
+          **🎨 Sahne fikri**
+          1. **Kısa ad**: hikâyeyi ve görünümü anlatan tek cümle. (stil: stil-klasor-adi)
+          2. **Kısa ad**: ...
+          3. **Kısa ad**: ...
+
+          Fikirler birbirinden belirgin farklı olsun (ör. eğlenceli karakter, belgesel, grafik/diyagram). En uygun olan 1. sırada olsun.
+          Başka soru, giriş cümlesi, link veya reklam ekleme.
+          MD
+
+      - name: Sorulari hazirla
+        if: steps.mod.outputs.mod == 'soru'
+        env:
+          MODEL: ${{ vars.MODEL }}
+          GEMINI_VAR: ${{ secrets.GEMINI_API_KEY != '' }}
+        run: |
+          cd motor
+          export PATH="$GITHUB_WORKSPACE/araclar:$PATH"
+          (
+            unset GITHUB_ENV GITHUB_PATH GITHUB_OUTPUT GITHUB_STATE GITHUB_STEP_SUMMARY
+            opencode models > modeller.txt || true
+            for M in $MODEL opencode/deepseek-v4.1-flash-free opencode/hy4-flash-free opencode/big-pickle; do
+              grep -qxF "$M" modeller.txt || continue
+              rm -f proje/yanit.md
+              timeout 400 opencode run --auto -m "$M" "SORU.md dosyasını oku ve uygula." < /dev/null || true
+              if grep -q '^3\.' proje/yanit.md 2>/dev/null; then break; fi
+            done
+          )
+          if ! grep -q '^3\.' proje/yanit.md 2>/dev/null; then
+            cat > proje/yanit.md <<'MD'
+          **🎨 Sahne fikri**
+          1. **Eğlenceli karakterler**: renkli, yuvarlak hatlı çizgi film. (stil: kurzgesagt-cosmos)
+          2. **Belgesel**: harita, kâğıt dokusu ve vurgular. (stil: vox-halftone)
+          3. **Sade çizim**: beyaz zeminde el çizimi anlatım. (stil: casually-minimal-doodle)
+          MD
+          fi
+          {
+            printf '\n**🎙️ Ses**\n- **A** Andrew: erkek, sıcak\n- **B** Brian: erkek, samimi\n- **C** Ava: kadın, ifadeli\n- **D** Emma: kadın, neşeli\n'
+            if [ "$GEMINI_VAR" = true ]; then
+              printf -- '- **E** Gemini erkek: en doğal (önerilen)\n- **F** Gemini kadın: en doğal\n'
+            fi
+            printf '\n**📐 Biçim:** dikey veya yatay\n**⏱️ Süre:** 20, 30 veya 60 saniye\n\n'
+            printf 'Cevabını yorum olarak yaz. Örnek: `1 A dikey 30`\nİstediğini kendi cümlenle de anlatabilirsin. Önerilenlerle başlamam için `başla` yaz.\n'
+          } >> proje/yanit.md
+          touch proje/video-yok
+
       - name: Yapay zeka sahneyi hazirlar
+        if: steps.mod.outputs.mod == 'video'
         env:
           MODEL: ${{ vars.MODEL }}
         run: |
@@ -315,6 +483,19 @@ jobs:
           done
           cat kontrol.txt 2>/dev/null
           echo "Ucretsiz modeller sahneyi tamamlayamadi."; exit 1
+
+      - name: Son ses
+        if: steps.mod.outputs.mod == 'video'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          cd motor
+          pkill opencode || true
+          if [ -f proje/video-yok ]; then exit 0; fi
+          if grep -q '"gemini-' proje/ayar.json && [ -n "$GEMINI_API_KEY" ]; then
+            pip install -q --break-system-packages faster-whisper
+          fi
+          python3 seslendir.py son
 
       - name: Render
         run: |
@@ -370,7 +551,7 @@ jobs:
           fi
           K="videolar/$NO"
           mkdir -p "depo/$K"
-          V=$(( $(ls "depo/$K" | grep -c '^onizleme-') + 1 ))
+          V=$(( $(find "depo/$K" -name 'onizleme-*.webp' | wc -l) + 1 ))
           cp -r sonuc/proje/. "depo/$K/"
           cp sonuc/onizleme.webp "depo/$K/onizleme-$V.webp"
           cd depo
@@ -392,3 +573,7 @@ jobs:
             printf '\n### [▶️ Videoyu indir (MP4)](%s)\n\nDeğişiklik istersen buraya yaz.\n' "$LINK"
           } > cevap.md
           gh issue comment "$NO" -R "$GITHUB_REPOSITORY" --body-file cevap.md
+
+      - if: failure() && needs.uret.result == 'success'
+        run: |
+          gh issue comment "$NO" -R "$GITHUB_REPOSITORY" --body "⚠️ Video hazırlandı ama kaydedilemedi. Videoyu [bu sayfanın](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}) altındaki **Artifacts → sonuc** bölümünden indirebilirsin."
