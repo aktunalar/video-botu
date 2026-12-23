@@ -1,0 +1,394 @@
+# Telefondan sohbet ederek video üretme botu.
+# Kullanım: repoda yeni bir "Issue" aç ve istediğin videoyu yaz. Düzeltme için aynı konuya yorum yaz.
+name: Video
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: video-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  karsila:
+    # Yalnızca repo sahibinin mesajları çalışır; başkası bir şey tetikleyemez.
+    if: github.event.sender.login == github.repository_owner && !github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NO: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$NO" -R "$GITHUB_REPOSITORY" --body "🎬 Aldım, hazırlıyorum. Bitince buraya yazacağım, bu sayfayı kapatabilirsin. [Canlı durum]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+
+  uret:
+    needs: karsila
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    # Yapay zekânın çalıştığı bölüm repoya yazamaz.
+    permissions:
+      contents: read
+      issues: read
+    env:
+      NO: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: depo
+          persist-credentials: false
+
+      - name: Konusmayi oku
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p is
+          SAHIP="$GITHUB_REPOSITORY_OWNER"
+          {
+            gh api "repos/$GITHUB_REPOSITORY/issues/$NO" --jq '"KULLANICI: " + .title + "\n" + (.body // "") + "\n"'
+            gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$NO/comments" \
+              --jq '.[] | select(.user.login == "'"$SAHIP"'" or .user.login == "github-actions[bot]") | (if .user.type == "Bot" then "SEN: " else "KULLANICI: " end) + .body + "\n"'
+          } > is/konusma.md
+
+      - name: Kurulum
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-inter fonts-liberation fonts-noto-color-emoji
+          pip install -q --break-system-packages edge-tts numpy scipy pillow
+          git clone -q --filter=blob:none --no-checkout https://github.com/doorlessai/explainer-video motor
+          git -C motor sparse-checkout set core styles
+          git -C motor checkout -q 54a75ec737d3f184998b5efeff1e823d6253c048
+          npm --prefix motor install --no-audit --no-fund
+          mkdir -p araclar
+          curl -fsSL https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64-baseline.tar.gz | tar xz -C araclar
+
+      - name: Araclari yaz
+        run: |
+          mkdir -p motor/proje
+          if [ -d "depo/videolar/$NO" ]; then cp -r "depo/videolar/$NO/." motor/proje/; fi
+          rm -f motor/proje/onizleme-* motor/proje/yanit.md motor/proje/video-yok
+          cp is/konusma.md motor/konusma.md
+
+          cat > motor/seslendir.py <<'PY'
+          """proje/anlatim.txt + proje/ayar.json -> proje/ses.wav + proje/zaman.js"""
+          import asyncio, json, os, re, subprocess, sys, time
+          import edge_tts
+
+          SESLER = {"tr": "tr-TR-AhmetNeural", "tr-kadin": "tr-TR-EmelNeural",
+                    "en": "en-US-ChristopherNeural", "en-kadin": "en-US-AriaNeural"}
+          BASLA = 0.25  # mix_master.py sesi bu kadar geç başlatır
+          os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "proje"))
+          ayar = json.load(open("ayar.json", encoding="utf-8"))
+          ses = SESLER.get(ayar.get("ses", "tr"), ayar.get("ses", "tr"))
+          hiz = ayar.get("hiz", "+0%")
+          metin = " ".join(open("anlatim.txt", encoding="utf-8").read().split())
+
+          async def konus():
+              kelimeler = []
+              with open("ses.mp3", "wb") as f:
+                  async for p in edge_tts.Communicate(metin, ses, rate=hiz, boundary="WordBoundary").stream():
+                      if p["type"] == "audio":
+                          f.write(p["data"])
+                      elif p["type"] == "WordBoundary":
+                          b = p["offset"] / 1e7 + BASLA
+                          kelimeler.append([p["text"], b, b + p["duration"] / 1e7])
+              return kelimeler
+
+          for deneme in range(4):
+              try:
+                  kelimeler = asyncio.run(konus())
+                  if kelimeler:
+                      break
+              except Exception as e:
+                  print("seslendirme hatasi:", e, file=sys.stderr)
+              time.sleep(5 * (deneme + 1))
+          else:
+              sys.exit("Seslendirme servisine ulasilamadi.")
+
+          # Servis noktalamayi atar; kelimeleri asil metindeki yerlerine oturt.
+          yer, parcalar = 0, []
+          for k, b, s in kelimeler:
+              i = metin.find(k, yer)
+              if i < 0:
+                  i = yer
+              parcalar.append([i, b, s])
+              yer = i + len(k)
+          for n, p in enumerate(parcalar):
+              son = parcalar[n + 1][0] if n + 1 < len(parcalar) else len(metin)
+              p.append(metin[p[0]:son].strip())
+
+          def grupla(bitti):
+              cikti, grup = [], []
+              for p in parcalar:
+                  grup.append(p)
+                  if bitti(grup):
+                      cikti.append(grup); grup = []
+              if grup:
+                  cikti.append(grup)
+              return [{"start": round(g[0][1], 2), "end": round(g[-1][2] + 0.12, 2),
+                       "text": " ".join(x[3] for x in g)} for g in cikti]
+
+          cumleler = grupla(lambda g: re.search(r"[.!?…]$", g[-1][3]))
+          altyazi = grupla(lambda g: len(g) >= 7 or re.search(r"[.!?…]$", g[-1][3])
+                           or (len(g) >= 4 and re.search(r"[,;:]$", g[-1][3])))
+          for i in range(len(altyazi) - 1, 0, -1):  # tek kelimelik satir birakma
+              a, b = altyazi[i - 1], altyazi[i]
+              if len(b["text"].split()) < 3 and not re.search(r"[.!?…]$", a["text"]):
+                  a["text"] += " " + b["text"]; a["end"] = b["end"]; del altyazi[i]
+          for liste in (cumleler, altyazi):
+              for a, b in zip(liste, liste[1:]):
+                  a["end"] = min(a["end"], b["start"])
+          subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "ses.mp3", "-ar", "48000", "-ac", "2", "ses.wav"], check=True)
+          os.remove("ses.mp3")
+          sure = round(kelimeler[-1][2] + 1.5, 2)
+          with open("zaman.js", "w", encoding="utf-8") as f:
+              f.write("// seslendir.py uretir, elle degistirme\n")
+              f.write(f"export const SURE = {sure};\n")
+              f.write("export const CUMLELER = " + json.dumps(cumleler, ensure_ascii=False, indent=1) + ";\n")
+              f.write("export const ALTYAZI = " + json.dumps(altyazi, ensure_ascii=False, indent=1) + ";\n")
+          print(open("zaman.js", encoding="utf-8").read())
+          PY
+
+          cat > motor/uret.mjs <<'JS'
+          // node uret.mjs kontrol | node uret.mjs video <cikti-klasoru>
+          import fs from "node:fs";
+          import os from "node:os";
+          import path from "node:path";
+          import { execFileSync } from "node:child_process";
+          import { launchHeadlessBrowser } from "./core/render/browser.mjs";
+          import { startStaticServer, REPO_ROOT } from "./core/render/server.mjs";
+          import { runReadcheck } from "./core/render/readcheck.mjs";
+          import { renderExplainer } from "./core/render/render-video.mjs";
+
+          process.chdir(REPO_ROOT);
+          const [is, cikti] = process.argv.slice(2);
+          const sahne = path.join(REPO_ROOT, "proje/index.html");
+          const ayar = JSON.parse(fs.readFileSync("proje/ayar.json", "utf8"));
+          const aspect = ayar.oran === "9:16" ? "9:16" : "16:9";
+          const [W, H] = aspect === "9:16" ? [1080, 1920] : [1920, 1080];
+
+          async function incele() {
+            const tarayici = await launchHeadlessBrowser();
+            const srv = await startStaticServer();
+            try {
+              const sayfa = await tarayici.newPage({ viewport: { width: W, height: H } });
+              const hatalar = [];
+              sayfa.on("pageerror", (e) => hatalar.push(e.message));
+              sayfa.on("response", (r) => { if (r.status() >= 400) hatalar.push(`${r.status()} ${r.url()}`); });
+              await sayfa.goto(`${srv.baseUrl}/proje/index.html?aspect=${aspect}&capture=1`, { waitUntil: "networkidle" });
+              try {
+                await sayfa.waitForFunction(() => window.READY === true, null, { timeout: 30000 });
+              } catch {
+                throw new Error("Sahne acilmadi (window.READY yok): " + hatalar.join(" | "));
+              }
+              const meta = await sayfa.evaluate(() => ({ duration: window.DUR, events: window.EV || [], bgm: window.EXPLAINER_META?.bgm }));
+              fs.mkdirSync("kareler", { recursive: true });
+              for (let i = 0; i < 6; i++) {
+                await sayfa.evaluate((t) => window.seekTo(t), ((i + 0.5) / 6) * meta.duration);
+                await sayfa.screenshot({ path: `kareler/${i + 1}.jpg`, type: "jpeg", quality: 70 });
+              }
+              if (hatalar.length) throw new Error("Sahne hatalari: " + hatalar.join(" | "));
+              return meta;
+            } finally {
+              await tarayici.close();
+              await srv.close();
+            }
+          }
+
+          const meta = await incele();
+          if (is === "kontrol") {
+            const rapor = await runReadcheck({ target: sahne, aspects: [aspect], samples: 14 });
+            console.log(JSON.stringify(rapor.aspects[aspect], null, 1));
+            process.exit(rapor.passed ? 0 : 1);
+          }
+
+          fs.mkdirSync(cikti, { recursive: true });
+          const fps = 30, kare = Math.round(meta.duration * fps);
+          const n = Number(process.env.PARCA) || Math.min(4, os.cpus().length);
+          const sinir = Array.from({ length: n + 1 }, (_, i) => Math.round((i * kare) / n));
+          const parcalar = sinir.slice(1).map((_, i) => path.join(cikti, `p${i}.mp4`));
+          const parca = (i) => renderExplainer({
+            target: sahne, aspect, fps, outMp4: parcalar[i], startTime: sinir[i] / fps, duration: (sinir[i + 1] - sinir[i]) / fps,
+          });
+          const sonuclar = await Promise.allSettled(parcalar.map((_, i) => parca(i)));
+          for (let i = 0; i < n; i++) if (sonuclar[i].status === "rejected") {
+            console.log("Parca tekrar deneniyor:", i, sonuclar[i].reason.message.split("\n")[0]);
+            await parca(i);
+          }
+          await renderExplainer({ target: sahne, aspect, outWebp: path.join(cikti, "onizleme.webp"), webpFps: 8,
+            webpWidth: aspect === "9:16" ? 270 : 480, webpDuration: 6, webpTrailer: true });
+
+          fs.writeFileSync("olaylar.json", JSON.stringify(meta.events));
+          const mix = path.join(cikti, "mix.wav");
+          const args = ["core/audio/mix_master.py", "--duration", String(meta.duration), "--bgm", meta.bgm || "editorial_pulse",
+            "--events-json", "olaylar.json", "--out", mix];
+          if (fs.existsSync("proje/ses.wav")) args.push("--voice", "proje/ses.wav");
+          execFileSync("python3", args, { stdio: "inherit" });
+          const liste = path.join(cikti, "liste.txt");
+          fs.writeFileSync(liste, parcalar.map((p) => `file '${p}'`).join("\n"));
+          execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", liste, "-i", mix,
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-t", String(kare / fps), "-movflags", "+faststart", path.join(cikti, "video.mp4")]);
+          for (const f of [...parcalar, mix, liste]) fs.unlinkSync(f);
+          process.exit(0);
+          JS
+
+          cat > motor/GOREV.md <<'MD'
+          Sen bir video yönetmenisin. konusma.md dosyasındaki konuşmayı oku ve KULLANICI'nın en son isteğini yerine getir.
+          Yalnızca proje/ klasöründeki dosyaları değiştir. Video render etme; onu sistem yapacak.
+          proje/index.html zaten varsa bu bir düzeltmedir: yalnızca isteneni değiştir, kalanını koru.
+          Kullanıcı yalnızca soru sorduysa cevabı proje/yanit.md dosyasına yaz, boş bir proje/video-yok dosyası oluştur ve bitir.
+
+          Sırayla:
+          1. styles/ altındaki 132 stilden konuya en uygun olanı seç (styles/INDEX.md). Kullanıcı stil söylediyse onu kullan.
+             O stilin STYLE.md dosyasını ve demo/index.html dosyasının ilk 250 satırını oku. Renk, tipografi ve çizim tekniğini örnek al,
+             içeriği kopyalama. Uzun base64 satırlarını okuma. Karmaşık 3B yerine Canvas 2B çizimi tercih et; 3B yalnızca istenirse.
+          2. proje/ayar.json yaz: {"oran": "16:9" veya "9:16", "ses": "tr", "hiz": "+0%", "stil": "stil-adi"}.
+             Shorts, Reels, TikTok ya da dikey denirse 9:16. Ses: tr, tr-kadin, en, en-kadin veya tam edge-tts ses adı.
+          3. proje/anlatim.txt yaz: yalnızca okunacak metin. Kullanıcının dilinde, doğal, doğru bilgilerle.
+             İlk cümle merak uyandırsın. Süre söylenmediyse 25-35 saniye (yaklaşık 60-75 kelime). Emin olmadığın rakamı yazma.
+          4. `python3 seslendir.py` çalıştır. ses.wav ve zaman.js (SURE, CUMLELER, ALTYAZI) üretir. Metin değişirse tekrar çalıştır.
+          5. proje/index.html yaz. Her cümle için anlattığı şeyi GÖSTEREN ayrı bir görsel sahne çiz: nesneler, karakterler, haritalar,
+             grafikler, hareket. Ortada yalnızca yazı duran slayt yapma. İskelet:
+
+          <!doctype html><html lang="tr"><head><meta charset="utf-8">
+          <script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script></head><body>
+          <script type="module">
+          import { ExplainerStage } from "/core/runtime/stage.js";
+          import { clamp, lerp, Easing, smoothstep, createRng, noise2D, sceneWindow } from "/core/runtime/motion.js";
+          import { drawStyledCaptions } from "/core/runtime/cinema.js";
+          import { SURE, CUMLELER, ALTYAZI } from "./zaman.js";
+          const st = new ExplainerStage({ id: "proje", title: "...", duration: SURE, fps: 30, bg: "#...",
+            bgm: "editorial_pulse", events: [{ t: 0.5, sfx: "pop", gain: 0.5 }] });
+          const c = st.ctx;
+          const sahneler = [sahne1, sahne2 /* CUMLELER ile aynı sayıda */];
+          function sahne1(u, p) { /* u: sahne içi saniye, p: 0-1 ilerleme */ }
+          st.start((t) => {
+            let i = CUMLELER.findLastIndex((x) => t >= x.start - 0.2); if (i < 0) i = 0;
+            const bas = i ? CUMLELER[i].start - 0.2 : 0, son = i + 1 < CUMLELER.length ? CUMLELER[i + 1].start - 0.2 : SURE;
+            c.clearRect(0, 0, st.W, st.H);
+            sahneler[i](t - bas, clamp((t - bas) / (son - bas)));
+            drawStyledCaptions(st, t, ALTYAZI, "cinema_yellow", { size: st.isPortrait ? 46 : 40 });
+          });
+          </script></body></html>
+
+             Kurallar:
+             - Görüntü yalnızca t'ye bağlı olsun. Math.random, Date.now, setTimeout kullanma.
+             - Tuval 16:9'da 1920x1080, 9:16'da 1080x1920. st.W, st.H, st.isPortrait kullan. Nesneler büyük olsun ve kareyi doldursun.
+             - Yazılar st.drawText(metin, x, y, {size, weight, color, align, maxWidth}) ile; en az 40 px. Sahne başına en çok bir kısa başlık.
+             - Alttaki %18'i altyazıya boş bırak. Yazılar üst üste binmesin.
+             - Her sahnede sürekli hareket olsun ve sahne ilk 0,6 saniyede belirsin.
+             - İnternetten dosya çekme; her şeyi kodla çiz.
+             - bgm: editorial_pulse, minimal_pad, cyber_grid, docu_drone, bento_warm, finance_drive.
+             - sfx: whoosh, pop, click, marker, riser, sub_drop, chime, paper_flip, data_tick, shutter, stamp.
+          6. `node uret.mjs kontrol` çalıştır, sorunları düzelt ("passed": true olana dek). kareler/ klasörüne 6 örnek kare yazar;
+             görüntü okuyabiliyorsan bak ve boş, çirkin veya taşan sahneleri düzelt.
+          7. proje/yanit.md yaz: kullanıcıya kendi dilinde 2-4 kısa cümle; ne yaptığını ve hangi stili seçtiğini söyle. Reklam veya link ekleme.
+          MD
+
+      - name: Yapay zeka sahneyi hazirlar
+        env:
+          MODEL: ${{ vars.MODEL }}
+        run: |
+          cd motor
+          export PATH="$GITHUB_WORKSPACE/araclar:$PATH" CHROME_PATH="${CHROME_PATH:-/usr/bin/google-chrome}"
+          unset GITHUB_ENV GITHUB_PATH GITHUB_OUTPUT GITHUB_STATE GITHUB_STEP_SUMMARY
+          tamam() { [ -f proje/video-yok ] && [ -s proje/yanit.md ] && return 0; [ -s proje/index.html ] && [ -s proje/ses.wav ] && node uret.mjs kontrol > kontrol.txt 2>&1; }
+          opencode models > modeller.txt
+          for M in $MODEL opencode/deepseek-v4.1-flash-free opencode/hy4-flash-free opencode/big-pickle opencode/mimo-v2.6-flash-free; do
+            grep -qxF "$M" modeller.txt || continue
+            echo "::group::$M"
+            rm -f proje/yanit.md proje/video-yok
+            timeout 2400 opencode run --auto -m "$M" "GOREV.md dosyasını oku ve görevi eksiksiz tamamla." < /dev/null || true
+            for i in 1 2; do
+              if [ -s proje/yanit.md ] && tamam; then break; fi
+              { echo "Görev henüz bitmedi. GOREV.md adımlarını tamamla. Son kontrol çıktısı:"; tail -c 3000 kontrol.txt 2>/dev/null; } > devam.txt
+              timeout 1500 opencode run --auto --continue -m "$M" "$(cat devam.txt)" < /dev/null || true
+            done
+            echo "::endgroup::"
+            if [ -s proje/yanit.md ] && tamam; then echo "Tamam: $M"; exit 0; fi
+          done
+          cat kontrol.txt 2>/dev/null
+          echo "Ucretsiz modeller sahneyi tamamlayamadi."; exit 1
+
+      - name: Render
+        run: |
+          cd motor
+          export CHROME_PATH="${CHROME_PATH:-/usr/bin/google-chrome}"
+          pkill opencode || true
+          mkdir -p ../sonuc
+          if [ ! -f proje/video-yok ]; then node uret.mjs video "$GITHUB_WORKSPACE/sonuc"; fi
+          cp -r proje ../sonuc/proje
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonuc
+          path: sonuc
+          retention-days: 1
+
+  yayinla:
+    needs: [karsila, uret]
+    if: always() && needs.karsila.result == 'success'
+    runs-on: ubuntu-latest
+    # Farklı konuların aynı anda kaydetmesini önler.
+    concurrency:
+      group: yayinla
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      issues: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NO: ${{ github.event.issue.number }}
+    steps:
+      - if: needs.uret.result != 'success'
+        run: |
+          gh issue comment "$NO" -R "$GITHUB_REPOSITORY" --body "⚠️ Bu sefer olmadı. Ücretsiz yapay zekânın günlük sınırı dolmuş veya sahne hata vermiş olabilir. Biraz sonra buraya \"tekrar dene\" yaz. [Ayrıntılar]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          exit 1
+
+      - uses: actions/checkout@v6
+        with:
+          path: depo
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sonuc
+          path: sonuc
+
+      - name: Kaydet ve cevap yaz
+        run: |
+          if [ -f sonuc/proje/video-yok ]; then
+            gh issue comment "$NO" -R "$GITHUB_REPOSITORY" --body-file sonuc/proje/yanit.md
+            exit 0
+          fi
+          K="videolar/$NO"
+          mkdir -p "depo/$K"
+          V=$(( $(ls "depo/$K" | grep -c '^onizleme-') + 1 ))
+          cp -r sonuc/proje/. "depo/$K/"
+          cp sonuc/onizleme.webp "depo/$K/onizleme-$V.webp"
+          cd depo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$K"
+          git commit -qm "Video $NO, surum $V"
+          git pull -q --rebase
+          git push -q
+          SHA=$(git rev-parse HEAD)
+          cd ..
+          ETIKET="video-$NO-v$V"
+          mv sonuc/video.mp4 "sonuc/$ETIKET.mp4"
+          gh release create "$ETIKET" "sonuc/$ETIKET.mp4" -R "$GITHUB_REPOSITORY" --target "$SHA" --title "Video $NO, sürüm $V" --notes ""
+          LINK="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$ETIKET/$ETIKET.mp4"
+          {
+            cat sonuc/proje/yanit.md
+            printf '\n\n[![Önizleme](https://raw.githubusercontent.com/%s/%s/%s/onizleme-%s.webp)](%s)\n' "$GITHUB_REPOSITORY" "$SHA" "$K" "$V" "$LINK"
+            printf '\n### [▶️ Videoyu indir (MP4)](%s)\n\nDeğişiklik istersen buraya yaz.\n' "$LINK"
+          } > cevap.md
+          gh issue comment "$NO" -R "$GITHUB_REPOSITORY" --body-file cevap.md
