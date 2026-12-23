@@ -95,13 +95,16 @@ jobs:
           cat > motor/seslendir.py <<'PY'
           """proje/anlatim.txt + proje/ayar.json -> proje/ses.wav + proje/zaman.js
           python3 seslendir.py      : hizli taslak (edge-tts)
-          python3 seslendir.py son  : ses "gemini-..." ise ve anahtar varsa taslagi Gemini sesiyle degistirir"""
-          import asyncio, base64, difflib, json, os, re, subprocess, sys, time, urllib.request
+          python3 seslendir.py son  : taslagi secilen Yazgi veya Gemini sesiyle degistirir"""
+          import asyncio, base64, difflib, gc, json, os, re, subprocess, sys, time, urllib.request
 
           SESLER = {"andrew": "en-US-AndrewMultilingualNeural", "brian": "en-US-BrianMultilingualNeural",
                     "ava": "en-US-AvaMultilingualNeural", "emma": "en-US-EmmaMultilingualNeural",
                     "ahmet": "tr-TR-AhmetNeural", "emel": "tr-TR-EmelNeural"}
           GEMINI = {"gemini-erkek": ("Charon", "andrew"), "gemini-kadin": ("Sulafat", "ava")}
+          # Yazgi: bu bilgisayarda calisir, anahtar ve gunluk sinir yok, yalnizca Turkce (Apache-2.0).
+          YAZGI = {"kerem": ("male-01", "andrew"), "mert": ("male-02", "brian"), "elif": ("female-04", "ava"), "nermin": ("female-03", "emma")}
+          YAZGI_SURUM = "744c2a5101cc53c482fcc9a6202287b359d55017"
           BASLA = 0.25  # mix_master.py sesi bu kadar geç başlatır
           os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "proje"))
           ayar = json.load(open("ayar.json", encoding="utf-8"))
@@ -164,7 +167,52 @@ jobs:
               return hizala("ham")
 
 
-          def hizala(dosya):
+          def yazgi(ad, hedef):
+              import soundfile as sf
+              from huggingface_hub import snapshot_download
+              from yazgi_tts import RATE, YazgiTTS
+
+              klasor = snapshot_download("erkamk/yazgi-tts-1", revision=YAZGI_SURUM,
+                                         allow_patterns=["config.json", "model.pt", "codec.pt", "voices/*"])
+              for deneme in (1, 2, 3):  # model bazen kelime bozar; duyulan metin tutmazsa yeniden oku
+                  tts = YazgiTTS(klasor)
+                  ses = tts.say(metin, voice=ad, seed=deneme)
+                  del tts; gc.collect()  # hizalama icin bellek ac
+                  sf.write("yazgi.wav", ses, RATE)
+                  hiz = min(max(len(ses) / RATE / hedef, 1.0), 1.15) if hedef else 1.0  # istenen sureyi asmasin
+                  subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "yazgi.wav", "-af", f"atempo={hiz:.3f}", "-f", "wav", "ham"], check=True)
+                  os.remove("yazgi.wav")
+                  try:
+                      return hizala("ham", 0.85)
+                  except RuntimeError as e:
+                      print(f"deneme {deneme}:", e, file=sys.stderr)
+              raise RuntimeError("Ses uc denemede de metinle eslesmedi.")
+
+
+          BIR = ["", "bir", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz"]
+          ON = ["", "on", "yirmi", "otuz", "kırk", "elli", "altmış", "yetmiş", "seksen", "doksan"]
+
+
+          def ac(k, b, s):
+              """Rakamla duyulan sayiyi yaziya cevirir: 1453te -> bin dort yuz elli ucte (metinde yaziyla geciyorsa)."""
+              m = re.fullmatch(r"(\d{1,9})(\D*)", k)
+              if not m or re.search(r"\d", metin):
+                  return [(k, b, s)]
+              n, kel = int(m[1]), []
+              for bolen, ad in ((10**6, "milyon"), (1000, "bin"), (1, "")):
+                  u, n = divmod(n, bolen)
+                  if u >= 100:
+                      kel += ([BIR[u // 100]] if u >= 200 else []) + ["yüz"]
+                  kel += [x for x in (ON[u % 100 // 10], BIR[u % 10]) if x and not (bolen == 1000 and u == 1)]
+                  if u and ad:
+                      kel.append(ad)
+              kel = kel or ["sıfır"]
+              kel[-1] += m[2]
+              d = (s - b) / len(kel)
+              return [(x, b + d * i, b + d * (i + 1)) for i, x in enumerate(kel)]
+
+
+          def hizala(dosya, esik=0.5):
               """Zaman bilgisi olmayan seste kelimelerin yerini bulur."""
               import numpy as np
               from faster_whisper import WhisperModel
@@ -173,17 +221,25 @@ jobs:
                                    check=True, stdout=subprocess.PIPE).stdout
               ses = np.frombuffer(pcm, np.float32).copy()
               model = WhisperModel("small", device="cpu", compute_type="int8")
-              parcalar, _ = model.transcribe(ses, language=ayar.get("dil", "tr"), word_timestamps=True, initial_prompt=metin[:400])
-              duyulan = [(sade(k.word), k.start, k.end) for p in parcalar for k in p.words]
+              # Tanima donguye girerse ayari degistirip yeniden dinle.
               asil = metin.split()
               zaman = [None] * len(asil)
-              es = difflib.SequenceMatcher(None, [sade(k) for k in asil], [k[0] for k in duyulan], autojunk=False)
-              for i, j, n in es.get_matching_blocks():
-                  for k in range(n):
-                      zaman[i + k] = duyulan[j + k][1:]
+              for ek in ({}, {"initial_prompt": metin[:400]}, {"repetition_penalty": 1.2}):
+                  parcalar, _ = model.transcribe(ses, language=ayar.get("dil", "tr"), word_timestamps=True, temperature=0, beam_size=2,
+                                                 condition_on_previous_text=False, max_new_tokens=200, **ek)
+                  duyulan = [x for p in parcalar for k in p.words for x in ac(sade(k.word), k.start, k.end)]
+                  aday = [None] * len(asil)
+                  es = difflib.SequenceMatcher(None, [sade(k) for k in asil], [k[0] for k in duyulan], autojunk=False)
+                  for i, j, n in es.get_matching_blocks():
+                      for k in range(n):
+                          aday[i + k] = duyulan[j + k][1:]
+                  if aday.count(None) < zaman.count(None):
+                      zaman = aday
+                  if zaman.count(None) <= 0.15 * len(asil):
+                      break
               bulunan = sum(z is not None for z in zaman)
               print(f"hizalama: {bulunan}/{len(asil)} kelime")
-              if bulunan < 0.5 * len(asil):
+              if bulunan < esik * len(asil):
                   raise RuntimeError("Ses metinle eslesmedi.")
               i = 0
               while i < len(asil):  # eslesmeyen kelimeleri komsularinin arasina yay
@@ -247,22 +303,36 @@ jobs:
 
 
           if __name__ == "__main__":
+              yedek = (GEMINI.get(secim) or YAZGI.get(secim) or (0, "andrew"))[1] if secim.startswith("gemini-") or secim in YAZGI else secim
               if sys.argv[1:] != ["son"]:
-                  ad = GEMINI.get(secim, (0, "andrew"))[1] if secim.startswith("gemini-") else secim
-                  yaz(taslak(SESLER.get(ad, ad if "Neural" in ad else SESLER["andrew"])))
-              elif secim.startswith("gemini-"):
-                  not_ = ""
-                  if not os.environ.get("GEMINI_API_KEY"):
-                      not_ = "Gemini sesi için anahtar ekli değil, bu yüzden Andrew/Ava sesini kullandım."
-                  else:
+                  yaz(taslak(SESLER.get(yedek, yedek if "Neural" in yedek else SESLER["andrew"])))
+              elif secim.startswith("gemini-") or secim in YAZGI:
+                  notlar, tamam, turkce = [], False, str(ayar.get("dil", "tr")).lower().startswith("tr")
+                  if secim.startswith("gemini-"):
+                      if not os.environ.get("GEMINI_API_KEY"):
+                          notlar.append("Gemini sesi için anahtar ekli değil.")
+                      else:
+                          try:
+                              yaz(gemini(GEMINI.get(secim, (secim[7:],))[0])); tamam = True
+                          except Exception as e:
+                              print("Gemini kullanilamadi:", e, file=sys.stderr)
+                              notlar.append("Gemini sesine şu an ulaşılamadı (günlük ücretsiz sınır dolmuş olabilir).")
+                  if not tamam and turkce:
+                      ad = secim if secim in YAZGI else {"gemini-kadin": "elif"}.get(secim, "kerem")
                       try:
-                          yaz(gemini(GEMINI.get(secim, (secim[7:],))[0]))
+                          import wave
+                          with wave.open("ses.wav") as w:
+                              hedef = w.getnframes() / w.getframerate()
+                          yaz(yazgi(YAZGI[ad][0], hedef)); tamam = True
+                          if ad != secim:
+                              notlar.append(f"Onun yerine sınırsız {ad.capitalize()} sesini kullandım.")
                       except Exception as e:
-                          print("Gemini kullanilamadi:", e, file=sys.stderr)
-                          not_ = "Gemini sesine şu an ulaşılamadı (günlük ücretsiz sınır dolmuş olabilir), bu yüzden Andrew/Ava sesini kullandım."
-                  if not_:
+                          print("Yazgi kullanilamadi:", e, file=sys.stderr)
+                  if not tamam:
+                      notlar.append(f"Seçilen ses kullanılamadığı için {yedek.capitalize()} sesini kullandım.")
+                  if notlar:
                       with open("yanit.md", "a", encoding="utf-8") as f:
-                          f.write("\n\nℹ️ " + not_ + "\n")
+                          f.write("\n\nℹ️ " + " ".join(notlar) + "\n")
           PY
 
           cat > motor/uret.mjs <<'JS'
@@ -361,10 +431,10 @@ jobs:
           1. styles/ altındaki 132 stilden konuya en uygun olanı seç (styles/INDEX.md). Kullanıcı stil söylediyse onu kullan.
              O stilin STYLE.md dosyasını ve demo/index.html dosyasının ilk 250 satırını oku. Renk, tipografi ve çizim tekniğini örnek al,
              içeriği kopyalama. Uzun base64 satırlarını okuma. Stili sen seçiyorsan Canvas 2B olanları tercih et; kullanıcı 3B bir stil seçtiyse Three.js ile 3B yap.
-          2. proje/ayar.json yaz: {"oran": "16:9" veya "9:16", "ses": "andrew", "ses_tarzi": "", "dil": "tr", "hiz": "+0%", "stil": "stil-adi"}.
-             Shorts, Reels, TikTok ya da dikey denirse 9:16. ses: andrew, brian (erkek), ava, emma (kadın), gemini-erkek, gemini-kadin.
-             Hepsi Türkçe ve diğer dilleri konuşur. ses_tarzi: Gemini için İngilizce kısa okuma tarifi. Ör. "excited, playful, like telling a friend a secret".
-             Önceki sürümde ses "tr" veya "tr-kadin" ise andrew veya ava yap.
+          2. proje/ayar.json yaz: {"oran": "16:9" veya "9:16", "ses": "kerem", "ses_tarzi": "", "dil": "tr", "hiz": "+0%", "stil": "stil-adi"}.
+             Shorts, Reels, TikTok ya da dikey denirse 9:16. ses: andrew, brian (erkek), ava, emma (kadın), gemini-erkek, gemini-kadin: Türkçe ve diğer diller.
+             kerem, mert (erkek), elif, nermin (kadın): doğal, yalnızca Türkçe. Kullanıcı ses söylemediyse Türkçe için kerem, diğer diller için andrew. ses_tarzi: Gemini için İngilizce kısa okuma tarifi. Ör. "excited, playful, like telling a friend a secret".
+             Önceki sürümde ses "tr" veya "tr-kadin" ise kerem veya elif yap.
           3. proje/anlatim.txt yaz: yalnızca okunacak metin. Kullanıcının dilinde, doğal, doğru bilgilerle.
              Konuşur gibi yaz: kısa cümleler, soru, doğal geçişler; sayıları ve kısaltmaları okunduğu gibi yazıyla yaz.
              İlk cümle merak uyandırsın. Süre söylenmediyse 25-35 saniye (yaklaşık 60-75 kelime). Emin olmadığın rakamı yazma.
@@ -449,9 +519,9 @@ jobs:
           MD
           fi
           {
-            printf '\n**🎙️ Ses**\n- **A** Andrew: erkek, sıcak\n- **B** Brian: erkek, samimi\n- **C** Ava: kadın, ifadeli\n- **D** Emma: kadın, neşeli\n'
+            printf '\n**🎙️ Ses**\n- **A** Andrew: erkek, sıcak\n- **B** Brian: erkek, samimi\n- **C** Ava: kadın, ifadeli\n- **D** Emma: kadın, neşeli\n- **E** Kerem: erkek, derin ve sıcak, yalnızca Türkçe\n- **F** Mert: erkek, genç ve sakin, yalnızca Türkçe\n- **G** Elif: kadın, net ve rahat, yalnızca Türkçe\n- **H** Nermin: kadın, olgun ve kendinden emin, yalnızca Türkçe\n'
             if [ "$GEMINI_VAR" = true ]; then
-              printf -- '- **E** Gemini erkek: en doğal (önerilen)\n- **F** Gemini kadın: en doğal\n'
+              printf -- '- **I** Gemini erkek: duygulu, günlük sınırlı\n- **J** Gemini kadın: duygulu, günlük sınırlı\n'
             fi
             printf '\n**📐 Biçim:** dikey veya yatay\n**⏱️ Süre:** 20, 30 veya 60 saniye\n\n'
             printf 'Cevabını yorum olarak yaz. Örnek: `1 A dikey 30`\nİstediğini kendi cümlenle de anlatabilirsin. Önerilenlerle başlamam için `başla` yaz.\n'
@@ -492,8 +562,10 @@ jobs:
           cd motor
           pkill opencode || true
           if [ -f proje/video-yok ]; then exit 0; fi
-          if grep -q '"gemini-' proje/ayar.json && [ -n "$GEMINI_API_KEY" ]; then
-            pip install -q --break-system-packages faster-whisper
+          if grep -qE '"(gemini-[^"]*|kerem|mert|elif|nermin)"' proje/ayar.json; then
+            pip install -q --break-system-packages faster-whisper || true
+            pip install -q --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu || true
+            pip install -q --break-system-packages "yazgi-tts[hub] @ https://huggingface.co/erkamk/yazgi-tts-1/resolve/744c2a5101cc53c482fcc9a6202287b359d55017/dist/yazgi_tts-0.1.0-py3-none-any.whl" || true
           fi
           python3 seslendir.py son
 
