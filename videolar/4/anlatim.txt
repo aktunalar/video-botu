@@ -1,0 +1,24 @@
+[merak] Bilgisayar başındasın... sepetin doldu.
+[ciddi] Saatler geçti...
+[sakin] Of... puf...
+[merak] Ne zaman bitecek bu alışveriş çilesi?
+[ciddi] Adres Kıbrıs olunca kargo bir türlü gelmiyor.
+[şaşkın] Bir dakika... Kargom Kıbrıs mı?
+[merak] O da ne demek böyle?
+[neşe] Meğer dünyadan aldığın her şey kapına geliyormuş!
+[heyecan] Tık tık!
+[şaşkın] Kargon güvenle... tam kapında!
+[vurgu] Tamamdır... tam da istediğimi buldum.
+[neşe] İşte bu!
+[heyecan] Dünyadan özgürce alışveriş yapabilirim!
+[vurgu] İstediğim gibi... sınır yok!
+[sır] Peki bu işin sırrı ne?
+[heyecan] Hazır mısın?
+[ciddi] Kargom Kıbrıs, kargonu kapına güvenle getiriyor.
+[sakin] Sen de otur, sepeti doldur...
+[vurgu] Gerisini onlara bırak...
+[sakin] Rahatına bak.
+[sır] Hem de hiç düşünmeden...
+[vurgu] Sen de dene!
+[neşe] Haydi, dünyayı keşfetmeye başla!
+[heyecan] Kargom Kıbrıs'la başla!

@@ -1,0 +1,1 @@
+Kargom Kıbrıs hikâyeni 9:16 dikey, 60 saniyelik Türkçe bir Reels anlatısı olarak hazırladım. Görsel dili Kurzgesagt kozmik tarzından ilhamla canlı renkler, yuvarlak vektör sahneler ve akıcı animasyonlarla kurdum. Seslendirme Ava sesiyle yapıldı; altyazılar ve sahne geçişleri tamamlandı.

@@ -1,0 +1,1516 @@
+<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js"}}</script></head><body>
+<script type="module">
+import { ExplainerStage } from "/core/runtime/stage.js";
+import { clamp, lerp, Easing, smoothstep, createRng, noise2D, withAlpha, spring, TAU } from "/core/runtime/motion.js";
+import { drawStyledCaptions } from "/core/runtime/cinema.js";
+import { SURE, CUMLELER, ALTYAZI } from "./zaman.js";
+
+const SFX = ["whoosh","data_tick","pop","click","marker","chime","pop","whoosh","pop","chime","stamp","pop","riser","whoosh","pop","riser","click","whoosh","paper_flip","chime","click","riser","chime","chime"];
+const events = CUMLELER.map((cu, i) => ({
+  t: Math.max(0, cu.start + (i === 0 ? 0.02 : 0.01)),
+  sfx: SFX[i % SFX.length],
+  gain: 0.34 + (i % 3) * 0.04,
+}));
+const st = new ExplainerStage({
+  id: "proje",
+  title: "Kargom Kıbrıs — Alışveriş Çilesi Bitiyor",
+  duration: SURE,
+  fps: 30,
+  bg: "#241047",
+  bgm: "editorial_pulse",
+  events,
+});
+const g = st.ctx;
+const W = st.W, H = st.H, P = st.isPortrait;
+const FONT = '"Avenir Next", Futura, "Trebuchet MS", "Noto Sans", sans-serif';
+const C = {
+  sky:"#78EBF9", aqua:"#56FFE8", foam:"#F2FFFA", deep:"#153E32", forest:"#0B2E2B",
+  violet:"#3D1662", indigo:"#364085", night:"#1B1048", midnight:"#12092B",
+  coral:"#FF5770", pink:"#ED278F", gold:"#FFD349", peach:"#FFBC84",
+  mint:"#A5D6BE", suit:"#58A697", blue:"#3184FF", green:"#71FC87",
+  white:"#FFFFFF", ink:"#2A1245", lilac:"#C692C6", ice:"#CFFFF4",
+};
+const PI = Math.PI;
+const rng = createRng("kargom-kibris-reels");
+const flecks = Array.from({ length: 120 }, () => [rng(), rng(), rng(), rng()]);
+const frac = (x) => x - Math.floor(x);
+const pulse = (u, at, speed = 9) => Math.exp(-Math.pow((u - at) * speed, 2));
+const enterAt = (u, d = 0.45) => Easing.easeOutCubic(clamp(u / d, 0, 1));
+
+function pose(x, y, k = 1, rot = 0, sy = null) {
+  g.save(); g.translate(x, y); if (rot) g.rotate(rot); g.scale(k, sy === null ? k : sy);
+}
+function paint(color, width, path) {
+  if (width) { g.strokeStyle = color; g.lineWidth = width; g.lineCap = "round"; g.lineJoin = "round"; if (path) g.stroke(path); else g.stroke(); }
+  else { g.fillStyle = color; if (path) g.fill(path); else g.fill(); }
+}
+function shape(d, color, w) { paint(color, w, new Path2D(d)); }
+function oval(x, y, rx, ry, color, w, rot = 0) { g.beginPath(); g.ellipse(x, y, rx, ry, rot, 0, TAU); paint(color, w); }
+function disc(x, y, r, color, w) { oval(x, y, r, r, color, w); }
+function bar(x, y, w, h, color, r = h / 2) { g.beginPath(); g.roundRect(x, y, w, h, Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2)); paint(color); }
+function poly(coords, color, width) {
+  g.beginPath(); coords.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+  if (!width) g.closePath(); paint(color, width);
+}
+function line(x1, y1, x2, y2, color, w, dash = [], dashOff = 0) {
+  g.save(); g.strokeStyle = color; g.lineWidth = w; g.lineCap = "round"; if (dash.length) { g.setLineDash(dash); g.lineDashOffset = dashOff; }
+  g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); g.restore();
+}
+function curve(x1, y1, cx, cy, x2, y2, color, w, dash = [], dashOff = 0) {
+  g.save(); g.strokeStyle = color; g.lineWidth = w; g.lineCap = "round"; if (dash.length) { g.setLineDash(dash); g.lineDashOffset = dashOff; }
+  g.beginPath(); g.moveTo(x1, y1); g.quadraticCurveTo(cx, cy, x2, y2); g.stroke(); g.restore();
+}
+function gradient(x, y, u, v, colors) {
+  const gr = g.createLinearGradient(x, y, u, v);
+  colors.forEach((col, i) => gr.addColorStop(i / Math.max(1, colors.length - 1), col));
+  return gr;
+}
+function glow(x, y, r, color, strength = 0.7) {
+  const gr = g.createRadialGradient(x, y, 0, x, y, r);
+  gr.addColorStop(0, withAlpha(color, strength)); gr.addColorStop(0.48, withAlpha(color, strength * 0.35)); gr.addColorStop(1, withAlpha(color, 0));
+  g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill();
+}
+function bgV(c1, c2, c3) { g.fillStyle = gradient(0, 0, 0, H, [c1, c2, c3]); g.fillRect(0, 0, W, H); }
+function bgGlow(c1, c2, gx, gy, gr, gc, gs = 0.55) {
+  bgV(c1, c2, c2); glow(gx, gy, gr, gc, gs);
+}
+function sparkle(x, y, size, color = C.white, angle = 0, alpha = 1) {
+  if (size <= 0.5) return;
+  g.save(); g.globalAlpha *= clamp(alpha, 0, 1); g.translate(x, y); g.rotate(angle);
+  shape(`M0 ${-size} C${size * .12} ${-size * .25} ${size * .25} ${-size * .12} ${size} 0 C${size * .25} ${size * .12} ${size * .12} ${size * .25} 0 ${size} C${-size * .12} ${size * .25} ${-size * .25} ${size * .12} ${-size} 0 C${-size * .25} ${-size * .12} ${-size * .12} ${-size * .25} 0 ${-size}Z`, color);
+  g.restore();
+}
+function heart(x, y, s, color) {
+  pose(x, y, s); shape("M0 26 C-6 14 -40 -2 -40 -21 C-40 -36 -26 -42 -16 -42 C-7 -42 -1 -36 0 -29 C1 -36 7 -42 16 -42 C26 -42 40 -36 40 -21 C40 -2 6 14 0 26Z", color); g.restore();
+}
+function cloud(x, y, k, color) {
+  pose(x, y, k);
+  shape("M-283 0 Q-290 -24 -249 -24 L-198 -24 Q-176 -92 -106 -78 C-75 -181 52 -181 90 -102 Q179 -144 211 -56 Q268 -65 268 -19 L322 -19 Q350 -19 340 0Z", color);
+  bar(-160, 10, 370, 16, color); bar(-238, 10, 64, 16, color); g.restore();
+}
+function title(text, u, color = C.foam) {
+  const a = smoothstep(0, 0.28, u);
+  const y = 248 - 26 * (1 - Easing.easeOutCubic(clamp(u / 0.45)));
+  st.drawText(text, W / 2, y, {
+    size: P ? 82 : 72, weight: 900, family: FONT, color, align: "center", baseline: "middle",
+    alpha: a, maxWidth: st.safe.w - 24, strokeColor: "#160A33", strokeWidth: 11, letterSpacing: -0.5, role: "concept",
+  });
+}
+function dots(color = C.foam, alpha = 0.08, step = 110) {
+  g.save(); g.fillStyle = withAlpha(color, alpha);
+  for (let y = 110; y < H; y += step) for (let x = 70 + ((Math.floor(y / step) % 2) * step / 2); x < W; x += step) { g.beginPath(); g.arc(x, y, 4, 0, TAU); g.fill(); }
+  g.restore();
+}
+function parcel(x, y, s = 1, rot = 0, body = C.gold, tape = C.coral, o = {}) {
+  pose(x, y, s, rot);
+  oval(0, 78, 92, 16, "rgba(18,9,43,0.28)");
+  bar(-86, -70, 172, 146, body, 20);
+  bar(-86, -70, 172, 42, o.top || "#FFE58A", 18);
+  bar(-16, -72, 32, 148, tape, 8);
+  bar(-78, 70, 156, 14, "rgba(18,9,43,0.16)", 7);
+  bar(24, 8, 52, 44, C.foam, 10);
+  heart(50, 30, 0.34, o.mark || C.pink);
+  shape("M-86 -28 Q0 -4 86 -28", "rgba(18,9,43,0.16)", 5);
+  if (o.face) {
+    const ey = -4;
+    disc(-22, ey, 5, C.ink); disc(20, ey, 5, C.ink);
+    if (o.face === "sad") shape("M-14 20 Q0 10 14 20", C.ink, 4);
+    else shape("M-14 16 Q0 28 14 16", C.ink, 4);
+    oval(-34, 8, 9, 5, "rgba(255,87,112,0.4)"); oval(32, 8, 9, 5, "rgba(255,87,112,0.4)");
+  }
+  g.restore();
+}
+function drawProduct(kind, x, y, s = 1, color = C.coral, accent = C.gold) {
+  pose(x, y, s);
+  if (kind === "shirt") {
+    shape("M-48 -44 L-20 -56 Q0 -38 20 -56 L48 -44 L70 -12 L42 4 L32 -12 L32 52 L-32 52 L-32 -12 L-42 4 L-70 -12Z", color);
+    shape("M-20 -56 Q0 -34 20 -56", accent, 7);
+    heart(0, 14, 0.36, accent);
+  } else if (kind === "headphones") {
+    g.strokeStyle = color; g.lineWidth = 16; g.lineCap = "round"; g.beginPath(); g.arc(0, 2, 52, PI, 2 * PI); g.stroke();
+    bar(-68, -6, 32, 62, accent, 14); bar(36, -6, 32, 62, accent, 14);
+    bar(-60, 6, 16, 38, "rgba(255,255,255,0.3)", 8); bar(44, 6, 16, 38, "rgba(255,255,255,0.3)", 8);
+  } else if (kind === "sneaker") {
+    shape("M-64 22 Q-56 -26 -20 -24 Q0 -22 18 -2 Q38 18 68 24 L70 46 L-66 46Z", color);
+    shape("M-68 38 L72 38 L70 52 L-66 52Z", accent);
+    line(-24, 6, 4, -8, C.foam, 6); line(-10, 16, 18, 2, C.foam, 6); line(4, 26, 32, 12, C.foam, 6);
+  } else if (kind === "plant") {
+    oval(-10, -38, 20, 44, color, 0, -0.7); oval(18, -44, 22, 46, color, 0, 0.55); oval(2, -62, 17, 42, accent, 0, 0.05);
+    shape("M-42 8 L42 8 L32 58 L-32 58Z", accent); bar(-46, 2, 92, 16, color, 8);
+    line(0, 6, 0, -44, "#2E7D4F", 5);
+  } else if (kind === "bag") {
+    shape("M-48 -22 L48 -22 L58 58 L-58 58Z", color); bar(-30, -20, 60, 20, color, 10);
+    g.strokeStyle = accent; g.lineWidth = 10; g.lineCap = "round"; g.beginPath(); g.arc(0, -20, 30, PI, 2 * PI); g.stroke();
+    heart(0, 18, 0.32, accent);
+  } else {
+    bar(-22, -64, 44, 128, color, 18); disc(0, 0, 42, accent); disc(0, 0, 27, C.foam);
+    line(0, 0, 0, -15, C.ink, 5); line(0, 0, 12, 7, C.ink, 5);
+  }
+  g.restore();
+}
+function card(x, y, w, h, rot, color, kind, accent = C.coral, sc = 1) {
+  pose(x, y, sc, rot);
+  bar(-w / 2 + 8, -h / 2 + 12, w, h, "rgba(15,8,40,0.24)", 30);
+  bar(-w / 2, -h / 2, w, h, color, 30);
+  bar(-w / 2 + 18, -h / 2 + 14, w - 36, h * 0.16, "rgba(255,255,255,0.36)", 12);
+  disc(0, 12, Math.min(w, h) * 0.34, "rgba(255,255,255,0.42)");
+  drawProduct(kind, 0, 12, Math.min(w, h) / 170, accent, C.foam);
+  disc(-w / 2 + 34, h / 2 - 32, 14, C.foam); heart(-w / 2 + 34, h / 2 - 32, 0.22, C.coral);
+  g.restore();
+}
+function checkBadge(x, y, r, t = 0, color = C.green) {
+  pose(x, y, 1, 0.05 * Math.sin(t * 3));
+  disc(0, 0, r + 8, withAlpha(C.midnight, 0.35));
+  disc(0, 0, r, color);
+  disc(0, -r * 0.08, r * 0.78, withAlpha(C.white, 0.22));
+  shape(`M${-r * .42} ${r * .02} L${-r * .08} ${r * .34} L${r * .48} ${-r * .32}`, C.foam, r * 0.2);
+  g.restore();
+}
+function shieldIcon(x, y, s, color = C.green, t = 0) {
+  pose(x, y, s, 0.04 * Math.sin(t * 3));
+  shape("M0 -88 Q48 -68 82 -78 L82 4 Q76 66 0 98 Q-76 66 -82 4 L-82 -78 Q-48 -68 0 -88Z", color);
+  shape("M0 -64 Q38 -50 62 -56 L62 2 Q58 50 0 74 Q-58 50 -62 2 L-62 -56 Q-38 -50 0 -64Z", withAlpha(C.white, 0.2));
+  shape("M-32 6 L-6 34 L40 -28", C.foam, 15);
+  g.restore();
+}
+function pin(x, y, s, color = C.coral, t = 0) {
+  pose(x, y + 5 * Math.sin(t * 4), s);
+  shape("M0 62 C-36 26 -58 0 -58 -30 Q-58 -72 0 -74 Q58 -72 58 -30 Q58 0 0 62Z", color);
+  disc(0, -30, 24, C.foam); disc(0, -30, 11, color);
+  g.restore();
+}
+function cart(x, y, s, color = C.gold, t = 0, fill = true) {
+  pose(x, y, s, 0.025 * Math.sin(t * 5));
+  g.strokeStyle = color; g.lineWidth = 16; g.lineCap = "round"; g.lineJoin = "round";
+  g.beginPath(); g.moveTo(-92, -78); g.lineTo(-64, -78); g.lineTo(-40, 36); g.lineTo(78, 36); g.lineTo(100, -53); g.lineTo(-52, -53); g.stroke();
+  if (fill) shape("M-42 -43 L90 -43 L74 18 L-30 18Z", color);
+  g.strokeStyle = C.foam; g.lineWidth = 6;
+  line(-26, -32, -18, 8, C.foam, 5); line(8, -32, 12, 8, C.foam, 5); line(42, -32, 42, 8, C.foam, 5);
+  for (const dx of [-22, 58]) {
+    disc(dx, 66, 19, color); disc(dx, 66, 9, C.night);
+    line(dx - 12, 66, dx + 12, 66, withAlpha(C.foam, 0.7), 4, [], 0);
+  }
+  g.restore();
+}
+function bagIcon(x, y, s, color = C.coral, accent = C.gold) {
+  pose(x, y, s);
+  shape("M-52 -28 L52 -28 L64 62 L-64 62Z", color);
+  g.strokeStyle = accent; g.lineWidth = 12; g.lineCap = "round"; g.beginPath(); g.arc(0, -26, 32, PI, 2 * PI); g.stroke();
+  heart(0, 16, 0.36, accent); g.restore();
+}
+function globe(x, y, r, t, o = {}) {
+  g.save(); g.translate(x, y);
+  glow(0, 0, r * 1.32, o.glow || C.aqua, o.glowA || 0.3);
+  const gr = g.createRadialGradient(-r * .38, -r * .42, r * .08, 0, 0, r);
+  gr.addColorStop(0, "#9FF8FF"); gr.addColorStop(0.42, "#4CB6FF"); gr.addColorStop(0.8, "#3184FF"); gr.addColorStop(1, "#364085");
+  g.fillStyle = gr; g.beginPath(); g.arc(0, 0, r, 0, TAU); g.fill();
+  g.save(); g.beginPath(); g.arc(0, 0, r, 0, TAU); g.clip();
+  const phase = frac(t * (o.speed || 0.045));
+  for (let k = -1; k <= 2; k++) {
+    const off = (phase + k - 1) * 2 * r;
+    g.save(); g.translate(off, 0);
+    const land = o.land || C.green, land2 = o.land2 || "#38D88A";
+    shape(`M${-r * .78} ${-r * .46} Q${-r * .52} ${-r * .74} ${-r * .22} ${-r * .55} Q${r * .02} ${-r * .43} ${-r * .14} ${-r * .12} Q${-r * .3} ${r * .08} ${-r * .55} ${-r * .02} Q${-r * .85} ${-r * .14} ${-r * .78} ${-r * .46}Z`, land);
+    shape(`M${r * .12} ${-r * .62} Q${r * .48} ${-r * .68} ${r * .6} ${-r * .34} Q${r * .72} ${r * .02} ${r * .38} ${r * .12} Q${r * .12} ${r * .18} ${r * .06} ${-r * .12} Q${0} ${-r * .38} ${r * .12} ${-r * .62}Z`, land);
+    shape(`M${-r * .55} ${r * .16} Q${-r * .25} ${r * .1} ${-r * .1} ${r * .36} Q${-r * .08} ${r * .68} ${-r * .34} ${r * .78} Q${-r * .67} ${r * .66} ${-r * .55} ${r * .16}Z`, land2);
+    shape(`M${r * .18} ${r * .2} Q${r * .5} ${r * .14} ${r * .62} ${r * .5} Q${r * .5} ${r * .86} ${r * .2} ${r * .72} Q${r * .06} ${r * .48} ${r * .18} ${r * .2}Z`, land2);
+    g.restore();
+  }
+  const hi = g.createRadialGradient(-r * .35, -r * .45, 0, -r * .35, -r * .45, r * .7);
+  hi.addColorStop(0, "rgba(255,255,255,0.58)"); hi.addColorStop(0.5, "rgba(255,255,255,0.08)"); hi.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = hi; g.fillRect(-r, -r, 2 * r, 2 * r);
+  g.strokeStyle = "rgba(255,255,255,0.22)"; g.lineWidth = 2;
+  for (const rx of [r * 0.5, r * 0.92]) { g.beginPath(); g.ellipse(0, 0, rx, r, 0, 0, TAU); g.stroke(); }
+  g.beginPath(); g.ellipse(0, 0, r, r * .32, 0, 0, TAU); g.stroke();
+  g.beginPath(); g.ellipse(0, -r * .52, r * .86, r * .2, 0, 0, TAU); g.stroke();
+  g.beginPath(); g.ellipse(0, r * .52, r * .86, r * .2, 0, 0, TAU); g.stroke();
+  g.restore();
+  g.strokeStyle = withAlpha(C.foam, 0.45); g.lineWidth = 5; g.beginPath(); g.arc(0, 0, r - 3, 0, TAU); g.stroke();
+  g.restore();
+}
+function island(x, y, s, t) {
+  pose(x, y, s);
+  oval(0, 34, 330, 135, "rgba(13,72,120,0.22)");
+  for (let i = 0; i < 3; i++) {
+    const w = 240 + i * 50; line(-w - 40, 90 + i * 46, w + 40, 90 + i * 46, withAlpha(C.foam, 0.28 - i * 0.07), 6, [26, 26], -t * 40);
+  }
+  shape("M-218 12 Q-176 -40 -100 -48 Q-30 -74 52 -45 Q96 -32 130 -66 L210 -86 Q230 -88 212 -62 L156 -20 Q140 6 156 28 Q112 48 64 50 Q18 64 -42 56 Q-132 58 -182 38 Q-222 30 -218 12Z", "#35B879");
+  shape("M-214 10 Q-170 -34 -100 -40 Q-30 -64 52 -38 Q96 -25 130 -58 L208 -78 Q222 -80 206 -55 L150 -16 Q136 8 150 26 Q110 40 64 42 Q18 56 -42 48 Q-132 50 -182 30 Q-214 24 -214 10Z", C.green);
+  shape("M-188 -8 Q-128 -38 -56 -34 Q8 -50 66 -28 Q112 -16 138 -44", "rgba(255,255,255,0.28)", 6);
+  shape("M-120 26 Q-60 36 0 26 Q50 36 100 20", "#2FB46F", 8);
+  g.restore();
+}
+function doorway(x, y, s, openAmt = 0, t = 0, o = {}) {
+  pose(x, y, s);
+  oval(0, 300, 235, 36, "rgba(18,9,43,0.28)");
+  // bright interior
+  bar(-174, -282, 348, 574, o.frame || C.violet, 26);
+  const innerGrad = gradient(0, -250, 0, 270, [o.inner1 || "#FFE88A", o.inner2 || "#FFBC84", o.inner3 || "#FF7E8E"]);
+  bar(-146, -254, 292, 526, innerGrad, 18);
+  if (openAmt > 0.03) {
+    g.save(); g.globalAlpha *= clamp(openAmt, 0, 1);
+    for (let i = 0; i < 7; i++) {
+      const a = -PI * .5 + (i - 3) * .31 + .05 * Math.sin(t * 1.4 + i);
+      line(0, 20, Math.cos(a) * 520, 20 + Math.sin(a) * 520, withAlpha(C.gold, 0.15), 26);
+    }
+    glow(0, 40, 280, C.gold, 0.5 + 0.08 * Math.sin(t * 3));
+    g.restore();
+  }
+  // mat
+  bar(-188, 274, 376, 34, o.mat || C.gold, 16);
+  // door leaf anchored at left, swings narrower
+  const shrink = 1 - 0.8 * clamp(openAmt, 0, 1);
+  g.save(); g.translate(-146, 0);
+  g.transform(shrink, 0, 0, 1, 0, 0);
+  bar(0, -246, 292, 510, o.door || "#2B7A8F", 14);
+  bar(24, -214, 244, 174, withAlpha(C.foam, 0.11), 12);
+  bar(24, 4, 244, 194, withAlpha(C.foam, 0.11), 12);
+  disc(250, 0, 18, C.gold); disc(250, 0, 8, "#FFF2A8");
+  g.restore();
+  if (openAmt > 0.1) {
+    g.save(); g.globalAlpha *= clamp(openAmt, 0, 1);
+    g.strokeStyle = withAlpha(C.gold, 0.5); g.lineWidth = 8; g.lineCap = "round";
+    for (let i = 0; i < 4; i++) {
+      const a = -PI * .75 + i * PI * .5 + .08 * Math.sin(t * 2 + i);
+      g.beginPath(); g.moveTo(Math.cos(a) * 300, Math.sin(a) * 300); g.lineTo(Math.cos(a) * 390, Math.sin(a) * 390); g.stroke();
+    }
+    g.restore();
+  }
+  g.restore();
+}
+function van(x, y, s, t, color = C.coral, accent = C.gold) {
+  pose(x, y, s, 0.02 * Math.sin(t * 6));
+  oval(0, 94, 210, 26, "rgba(18,9,43,0.26)");
+  bar(-196, -86, 304, 160, color, 34);
+  shape("M108 -48 L188 -48 Q212 -42 222 4 L230 62 L108 62Z", accent);
+  shape("M132 -28 L188 -28 Q200 -24 206 6 L134 6Z", C.sky);
+  bar(-176, -66, 252, 18, withAlpha(C.white, 0.18), 9);
+  bar(-88, -22, 108, 12, C.foam, 6); heart(-34, -16, 0.34, C.pink);
+  disc(-112, 76, 42, C.ink); disc(-112, 76, 24, C.foam); disc(-112, 76, 9, C.ink);
+  disc(140, 76, 42, C.ink); disc(140, 76, 24, C.foam); disc(140, 76, 9, C.ink);
+  const a = t * 9; line(-112 + Math.cos(a) * 15, 76 + Math.sin(a) * 15, -112 + Math.cos(a) * 26, 76 + Math.sin(a) * 26, C.ink, 5);
+  line(140 + Math.cos(a) * 15, 76 + Math.sin(a) * 15, 140 + Math.cos(a) * 26, 76 + Math.sin(a) * 26, C.ink, 5);
+  g.restore();
+}
+function plane(x, y, s, rot = 0, color = C.foam, accent = C.coral) {
+  pose(x, y, s, rot);
+  shape("M-94 4 Q-42 -38 96 -12 Q58 18 18 24 Q-36 52 -94 4Z", color);
+  shape("M-30 -2 L14 -74 L42 -68 L26 -8Z", accent);
+  shape("M-8 16 L18 76 L46 64 L30 14Z", accent);
+  shape("M-76 0 Q-30 -18 22 2", "rgba(18,9,43,0.16)", 6);
+  g.restore();
+}
+function browser(x, y, w, h, t, o = {}) {
+  pose(x, y);
+  bar(-w / 2 + 10, -h / 2 + 18, w, h, "rgba(10,5,30,0.3)", 36);
+  bar(-w / 2, -h / 2, w, h, o.frame || "#2A1558", 36);
+  bar(-w / 2 + 12, -h / 2 + 12, w - 24, h - 24, o.screen || "#F7F1FF", 28);
+  bar(-w / 2 + 12, -h / 2 + 12, w - 24, 78, o.bar || C.violet, 26);
+  for (let i = 0; i < 3; i++) disc(-w / 2 + 54 + i * 34, -h / 2 + 51, 11, [C.coral, C.gold, C.green][i]);
+  bar(-w / 2 + 158, -h / 2 + 34, w - 250, 34, withAlpha(C.foam, 0.16), 17);
+  bar(-w / 2 + 178, -h / 2 + 46, w * 0.26, 10, withAlpha(C.foam, 0.5), 5);
+  g.restore();
+}
+function mug(x, y, s, t, color = C.foam, accent = C.coral) {
+  pose(x, y, s);
+  g.strokeStyle = color; g.lineWidth = 15; g.lineCap = "round"; g.beginPath(); g.arc(40, 8, 28, -PI * .45, PI * .45); g.stroke();
+  bar(-40, -34, 80, 78, color, 20); oval(0, -32, 34, 11, accent); oval(0, -32, 26, 7, "#6B3B2C");
+  for (let i = 0; i < 2; i++) {
+    const q = frac(t * .22 + i * .5);
+    oval(-10 + i * 22 + 8 * Math.sin(t * 2 + i), -64 - q * 64, 8 + q * 8, 18 + q * 10, withAlpha(C.foam, (1 - q) * 0.5), 0, .2 * Math.sin(t * 2 + i));
+  }
+  g.restore();
+}
+function openBox(x, y, s, t, o = {}) {
+  pose(x, y, s);
+  oval(0, 132, 166, 26, "rgba(18,9,43,0.25)");
+  // back flaps
+  shape("M-132 -62 L-170 -150 L-32 -118 L0 -62Z", o.flap || "#FFE58A");
+  shape("M132 -62 L178 -146 L36 -118 L0 -62Z", o.flap || "#FFE58A");
+  bar(-136, -64, 272, 196, o.body || C.gold, 26);
+  bar(-136, -64, 272, 46, o.flap || "#FFE58A", 20);
+  bar(-22, -64, 44, 194, o.tape || C.coral, 8);
+  oval(0, -66, 136, 35, "#8E4C18"); oval(0, -62, 122, 27, "#5B2C12");
+  // front flaps folded outward
+  shape("M-136 -64 L-218 -22 L-140 16 L-138 -36Z", o.flap || "#FFE58A");
+  shape("M136 -64 L218 -22 L140 16 L138 -36Z", o.flap || "#FFE58A");
+  g.restore();
+}
+const HAIR = "#3A1B57", HAIR2 = "#6A3597", SKIN1 = "#FFD3A6", SKIN2 = "#FFB67F";
+function drawArm(sx, sy, ex, ey, hx, hy, sleeve, skin, width = 60, handR = 28) {
+  g.strokeStyle = sleeve; g.lineWidth = width; g.lineCap = "round"; g.lineJoin = "round";
+  g.beginPath(); g.moveTo(sx, sy); g.lineTo(ex, ey); g.lineTo(hx, hy); g.stroke();
+  g.strokeStyle = withAlpha(C.foam, 0.15); g.lineWidth = width * 0.26;
+  g.beginPath(); g.moveTo(lerp(sx, ex, .55), lerp(sy, ey, .55)); g.lineTo(lerp(ex, hx, .7), lerp(ey, hy, .7)); g.stroke();
+  disc(hx, hy, handR, skin);
+  disc(hx + handR * .15, hy - handR * .2, handR * .5, withAlpha(C.white, 0.2));
+}
+function seedWomanFace(expr, t, lookX, lookY) {
+  const ey = -190, blinkPhase = frac((t + 0.65) / 3.6);
+  const blink = blinkPhase > 0.955 ? 0.1 : 1;
+  let openL = 1, openR = 1, closedL = false, closedR = false;
+  function eye(ex, open, closed, lx, ly) {
+    if (closed) {
+      g.strokeStyle = C.ink; g.lineWidth = 8; g.lineCap = "round";
+      g.beginPath(); g.arc(ex, ey + 8, 21, PI * 1.12, PI * 1.88); g.stroke();
+      return;
+    }
+    const o = Math.max(0.08, open * blink);
+    oval(ex, ey, 21, 26 * o, C.white);
+    g.save(); g.beginPath(); g.ellipse(ex, ey, 21, 26 * o, 0, 0, TAU); g.clip();
+    disc(ex + lx * 8, ey + ly * 7, 14, "#5A2A87");
+    disc(ex + lx * 8, ey + ly * 7, 8, "#24113D");
+    disc(ex + lx * 8 - 5, ey + ly * 7 - 6, 4.2, C.white);
+    if (expr === "excited" || expr === "awe") sparkle(ex + lx * 8 + 5, ey + ly * 7 + 5, 5, C.white, .2);
+    g.restore();
+    g.strokeStyle = C.ink; g.lineWidth = 5; g.lineCap = "round";
+    g.beginPath(); g.arc(ex, ey, 22, PI * 1.08, PI * 1.92); g.stroke();
+    if (expr === "tired") { g.strokeStyle = "rgba(122,75,90,0.35)"; g.lineWidth = 4; g.beginPath(); g.arc(ex, ey + 24, 17, PI * .18, PI * .82); g.stroke(); }
+  }
+  oval(-68, -146, 21, 11, "rgba(255,87,112,0.32)"); oval(68, -146, 21, 11, "rgba(255,87,112,0.32)");
+  g.strokeStyle = "#D98263"; g.lineWidth = 5; g.lineCap = "round";
+  g.beginPath(); g.arc(0, -158, 10, PI * .16, PI * .84); g.stroke();
+  g.strokeStyle = C.ink; g.lineWidth = 8; g.lineCap = "round";
+  if (expr === "tired") {
+    openL = .5; openR = .5;
+    eye(-39, openL, false, lookX, lookY); eye(39, openR, false, lookX, lookY);
+    line(-58, -228, -22, -234, C.ink, 8); line(22, -234, 58, -228, C.ink, 8);
+    shape("M-20 -108 Q0 -116 20 -108", C.ink, 7);
+  } else if (expr === "sigh") {
+    closedL = true; closedR = true;
+    eye(-39, 0, true); eye(39, 0, true);
+    line(-56, -230, -22, -241, C.ink, 8); line(22, -241, 56, -230, C.ink, 8);
+    oval(0, -112, 12, 15, "#7A1E3F"); oval(0, -106, 7, 6, "#FF8094");
+  } else if (expr === "worried") {
+    eye(-39, 1, false, lookX, lookY); eye(39, 1, false, lookX, lookY);
+    line(-58, -236, -22, -248, C.ink, 8); line(22, -248, 58, -236, C.ink, 8);
+    shape("M-22 -104 Q0 -120 22 -104", C.ink, 7);
+  } else if (expr === "surprised") {
+    openL = 1.25; openR = 1.25;
+    eye(-39, openL, false, lookX, lookY); eye(39, openR, false, lookX, lookY);
+    line(-60, -246, -22, -252, C.ink, 8); line(22, -252, 60, -246, C.ink, 8);
+    oval(0, -112, 20, 25, "#7A1E3F"); oval(0, -103, 10, 7, "#FF8094");
+  } else if (expr === "curious") {
+    openL = 1; openR = .72;
+    eye(-39, openL, false, lookX, lookY); eye(39, openR, false, lookX, lookY);
+    line(-58, -228, -22, -234, C.ink, 8); line(22, -248, 58, -242, C.ink, 8);
+    oval(0, -113, 13, 10, "#7A1E3F");
+  } else if (expr === "excited") {
+    openL = 1.1; openR = 1.1;
+    eye(-39, openL, false, lookX, lookY); eye(39, openR, false, lookX, lookY);
+    line(-58, -242, -22, -248, C.ink, 8); line(22, -248, 58, -242, C.ink, 8);
+    shape("M-38 -119 Q0 -60 38 -119 Q0 -106 -38 -119Z", "#7A1E3F"); oval(0, -101, 15, 7, "#FF8094");
+  } else if (expr === "wink") {
+    openL = 1.05; closedR = true;
+    eye(-39, openL, false, lookX, lookY); eye(39, 0, true);
+    line(-58, -238, -22, -244, C.ink, 8); line(22, -250, 58, -244, C.ink, 8);
+    shape("M-36 -119 Q0 -62 36 -119 Q0 -106 -36 -119Z", "#7A1E3F"); oval(0, -102, 14, 7, "#FF8094");
+  } else if (expr === "calm") {
+    closedL = true; closedR = true;
+    eye(-39, 0, true); eye(39, 0, true);
+    line(-56, -232, -24, -236, C.ink, 8); line(24, -236, 56, -232, C.ink, 8);
+    shape("M-22 -108 Q0 -94 22 -108", C.ink, 7);
+  } else if (expr === "awe") {
+    openL = 1.2; openR = 1.2;
+    eye(-39, openL, false, lookX, lookY); eye(39, openR, false, lookX, lookY);
+    line(-58, -245, -22, -250, C.ink, 8); line(22, -250, 58, -245, C.ink, 8);
+    oval(0, -110, 15, 18, "#7A1E3F"); oval(0, -103, 8, 5, "#FF8094");
+  } else {
+    eye(-39, 1, false, lookX, lookY); eye(39, 1, false, lookX, lookY);
+    line(-58, -238, -22, -244, C.ink, 8); line(22, -244, 58, -238, C.ink, 8);
+    shape("M-36 -117 Q0 -66 36 -117 Q0 -104 -36 -117Z", "#7A1E3F"); oval(0, -101, 14, 7, "#FF8094");
+  }
+}
+function drawWoman(x, y, k, o = {}) {
+  const expr = o.expr || "happy", arms = o.arms || "down", t = o.t || 0;
+  const lookX = o.lookX || 0, lookY = o.lookY || 0, tilt = o.tilt || 0, bob = o.bob || 0;
+  const outfit = o.outfit || C.coral, outfit2 = o.outfit2 || C.pink;
+  pose(x, y + bob, k, tilt);
+  shape("M-122 -222 Q-170 -70 -132 80 Q-98 142 -45 112 L45 112 Q98 142 132 80 Q170 -70 122 -222Z", HAIR);
+  disc(70, -300, 48, HAIR); oval(66, -300, 34, 16, HAIR2, 0, 0);
+  if (o.legs) {
+    for (const s of [-1, 1]) {
+      bar(s * 56 - 38, 220, 76, 360, o.pants || C.indigo, 36);
+      bar(s * 56 - 42, 556, 88, 58, o.shoes || C.gold, 27);
+      bar(s * 56 - 30, 578, 64, 12, withAlpha(C.foam, 0.35), 6);
+    }
+  }
+  const tg = g.createLinearGradient(-120, -80, 120, 290);
+  tg.addColorStop(0, outfit); tg.addColorStop(1, outfit2);
+  shape("M-116 -68 Q-142 42 -152 282 Q0 312 152 282 Q142 42 116 -68 Q0 -108 -116 -68Z", tg);
+  shape("M-56 -90 Q0 -48 56 -90 Q30 -112 0 -112 Q-30 -112 -56 -90Z", C.foam);
+  bar(-24, -128, 48, 58, "#F2A773", 20);
+  const sk = g.createLinearGradient(-86, -280, 86, -100);
+  sk.addColorStop(0, SKIN1); sk.addColorStop(1, SKIN2);
+  oval(-98, -180, 17, 24, SKIN2); oval(98, -180, 17, 24, SKIN2);
+  oval(0, -182, 99, 111, sk);
+  shape("M-108 -186 Q-114 -298 0 -304 Q114 -298 108 -186 Q84 -238 34 -247 Q-22 -258 -108 -186Z", HAIR);
+  shape("M-108 -194 Q-72 -240 -30 -248 Q-72 -216 -94 -172Z", HAIR2);
+  shape("M102 -196 Q72 -238 40 -246 Q74 -220 90 -178Z", HAIR2);
+  g.strokeStyle = C.gold; g.lineWidth = 8; g.lineCap = "round"; g.beginPath(); g.arc(48, -278, 28, PI * 1.05, PI * 1.88); g.stroke();
+  sparkle(-72, -250, 15, C.gold, .2);
+  seedWomanFace(expr, t, lookX, lookY);
+  const sway = Math.sin(t * 3.1) * 12;
+  let L, R;
+  const downL = [[-108, -38], [-158, 118], [-150, 238]];
+  const downR = [[108, -38], [158, 118], [150, 238]];
+  if (arms === "up") { L = [[-108, -42], [-192, -128], [-222, -268 + sway]]; R = [[108, -42], [192, -128], [222, -268 - sway]]; }
+  else if (arms === "wide") { L = [[-108, -35], [-228, -52], [-318, -34 + sway]]; R = [[108, -35], [228, -52], [318, -34 - sway]]; }
+  else if (arms === "cheer") { L = [[-108, -38], [-206, -124], [-268, -246 + sway]]; R = [[108, -38], [206, -124], [268, -246 - sway]]; }
+  else if (arms === "point") { L = downL; R = [[108, -38], [206, -26], [332, -90 + sway * .3]]; }
+  else if (arms === "wave") { L = downL; R = [[108, -38], [206, -84], [286, -242 + sway]]; }
+  else if (arms === "think") { L = downL; R = [[108, -38], [178, 56], [58, -102]]; }
+  else if (arms === "sigh") { L = downL; R = [[108, -42], [176, -24], [36, -258]]; }
+  else if (arms === "facepalm") { L = [[-108, -40], [-182, 58], [-78, -128]]; R = [[108, -40], [182, 58], [78, -128]]; }
+  else if (arms === "box") { L = [[-108, -38], [-188, 42], [-118, 136]]; R = [[108, -38], [188, 42], [118, 136]]; }
+  else if (arms === "coffee") { L = [[-108, -38], [-170, 84], [-118, 172]]; R = [[108, -38], [180, 68], [128, -58]]; }
+  else if (arms === "present") { L = [[-108, -38], [-176, 62], [-152, 154]]; R = [[108, -38], [176, 62], [152, 154]]; }
+  else if (arms === "relax") { L = [[-108, -34], [-204, -108], [-86, -246]]; R = [[108, -34], [204, -108], [86, -246]]; }
+  else if (arms === "desk") { L = [[-108, -38], [-188, 86], [-112, 142]]; R = [[108, -38], [188, 86], [112, 142]]; }
+  else { L = downL; R = downR; }
+  drawArm(L[0][0], L[0][1], L[1][0], L[1][1], L[2][0], L[2][1], outfit, SKIN2, 62, 28);
+  drawArm(R[0][0], R[0][1], R[1][0], R[1][1], R[2][0], R[2][1], outfit, SKIN2, 62, 28);
+  if (o.mug) mug(128, -76, 0.86, t, C.foam, C.coral);
+  g.restore();
+}
+function sahne1(u, p) {
+  bgGlow("#17103F", "#241457", W * .5, 700, 900, C.pink, .26);
+  dots(C.foam, .07, 110);
+  for (let i = 0; i < 10; i++) {
+    const x = 90 + frac(flecks[i][0] + u * .03) * 900, y = 360 + flecks[i][1] * 1120;
+    sparkle(x, y, 10 + flecks[i][2] * 14, withAlpha(C.gold, .55), u * .4 + i);
+  }
+  const appeared = enterAt(u, .45);
+  const b = 0.35 + 0.65 * appeared;
+  pose(W / 2, 770, b, -0.012 * Math.sin(u * 1.4));
+  browser(0, 0, 880, 730, u, { frame: "#2A1558", screen: "#F7F1FF", bar: C.violet });
+  const kinds = ["shirt", "headphones", "sneaker", "plant"];
+  const cols = [C.gold, C.aqua, "#FFB3D1", "#B8A6FF"];
+  const acc = [C.coral, C.violet, C.pink, C.green];
+  for (let i = 0; i < 4; i++) {
+    const k = Easing.easeOutBack(clamp((u - .08 - i * .11) / .5, 0, 1), 1.25);
+    const px = (i % 2 ? 195 : -195), py = (i < 2 ? -112 : 105);
+    card(px + 320 * (1 - clamp(k, 0, 1)), py, 250, 205, (i % 2 ? 1 : -1) * .035 + .028 * Math.sin(u * 2 + i), cols[i], kinds[i], acc[i], clamp(k, 0, 1.08));
+  }
+  glow(200, 160, 150, C.coral, .4);
+  cart(215, 138, .74, C.coral, u, true);
+  parcel(140, 84, .38, -.18 * Math.sin(u * 3), C.gold, C.pink);
+  parcel(266, 92, .32, .15 * Math.sin(u * 2.4 + 1), C.aqua, C.coral);
+  sparkle(180, 52 + 8 * Math.sin(u * 4), 16, C.gold, u * .6);
+  sealCartLoop:
+  for (let i = 0; i < 4; i++) {
+    const q = frac(u * .58 + i * .25);
+    if (q > .88) continue;
+    const sx = (i % 2 ? 195 : -195), sy = (i < 2 ? -112 : 105);
+    const x = lerp(sx, 205, q) + 30 * Math.sin(q * PI) * (i % 2 ? 1 : -1);
+    const y = lerp(sy, 130, q) - 150 * Math.sin(q * PI);
+    const s = (1 - .45 * q) * .55 * clamp(q * 7, 0, 1);
+    pose(x, y, s, q * 4 + i);
+    bar(-46, -40, 92, 80, cols[i], 16); bar(-12, -40, 24, 80, C.foam, 5);
+    disc(-18, 6, 3.5, C.ink); disc(18, 6, 3.5, C.ink);
+    g.restore();
+  }
+  g.restore();
+  // glowing woman in front of her desk
+  drawWoman(252, 1350, .78, { expr: "tired", arms: "think", t: u, lookX: .75, lookY: -.55, tilt: -.06, bob: 2 * Math.sin(u * 1.8) });
+  // laptop keyboard foreground
+  const kb = gradient(0, 1450, 0, 1600, ["#256595", "#16426B", "#0F2B4A"]);
+  bar(62, 1462, 956, 120, "#0E2343", 40);
+  bar(72, 1458, 936, 100, kb, 34);
+  for (let j = 0; j < 2; j++) for (let i = 0; i < 11; i++) {
+    bar(108 + i * 78 + (j ? 26 : 0), 1472 + j * 36, 62, 25, j ? "#2E86B8" : "#86D5F1", 8);
+  }
+  bar(410, 1546, 260, 14, "#6DB8E0", 7);
+  title("Sepet doldu", u, C.gold);
+}
+function sahne2(u, p) {
+  bgV("#1A1045", "#35206F", "#132F4C");
+  bgGlow("#1A1045", "#2C1B5C", 540, 760, 720, C.gold, .22);
+  dots(C.foam, .06, 112);
+  // circular day-night halo
+  g.save(); g.strokeStyle = withAlpha(C.foam, .16); g.lineWidth = 4; g.setLineDash([8, 18]); g.lineDashOffset = -u * 30;
+  g.beginPath(); g.arc(540, 760, 430, 0, TAU); g.stroke(); g.restore();
+  // orbiting sun and moon
+  const sa = -PI / 2 + u * 1.45;
+  pose(540 + Math.cos(sa) * 430, 760 + Math.sin(sa) * 430, .82, u * .7);
+  glow(0, 0, 120, C.gold, .7);
+  disc(0, 0, 55, C.gold);
+  for (let i = 0; i < 8; i++) { const a = i * PI / 4; line(Math.cos(a) * 72, Math.sin(a) * 72, Math.cos(a) * 94, Math.sin(a) * 94, C.gold, 12); }
+  g.restore();
+  const ma = sa + PI;
+  pose(540 + Math.cos(ma) * 430, 760 + Math.sin(ma) * 430, .86, -.5 + .2 * Math.sin(u));
+  disc(0, 0, 52, C.lilac); disc(22, -14, 45, "#1A1045"); sparkle(-18, 14, 13, C.foam, .2); g.restore();
+  // clock
+  pose(540, 760, 1, .025 * Math.sin(u * 1.2));
+  disc(8, 16, 356, "rgba(10,5,30,0.35)");
+  disc(0, 0, 350, C.coral); disc(0, 0, 326, C.pink); disc(0, 0, 306, "#F7F1FF");
+  g.strokeStyle = withAlpha(C.violet, .18); g.lineWidth = 8; g.beginPath(); g.arc(0, 0, 270, 0, TAU); g.stroke();
+  for (let i = 0; i < 12; i++) {
+    const a = i * PI / 6, big = i % 3 === 0;
+    const r1 = big ? 238 : 252, r2 = 278;
+    line(Math.cos(a) * r1, Math.sin(a) * r1, Math.cos(a) * r2, Math.sin(a) * r2, big ? C.violet : withAlpha(C.violet, .55), big ? 15 : 8);
+  }
+  const hourA = -PI / 2 + .5 + u * .82, minA = -PI / 2 + u * 6.7;
+  line(0, 0, Math.cos(hourA) * 152, Math.sin(hourA) * 152, C.violet, 26);
+  line(0, 0, Math.cos(minA) * 236, Math.sin(minA) * 236, C.coral, 18);
+  disc(0, 0, 28, C.gold); disc(0, 0, 12, C.violet);
+  sparkle(-224, -150, 16, C.white, u);
+  g.restore();
+  // calendar pages peeling away
+  for (let i = 0; i < 5; i++) {
+    const q = frac(u * .38 + i * .21);
+    const x = 890 - q * 780 + 70 * Math.sin(q * PI * 1.2 + i);
+    const y = 560 + 300 * q - 260 * Math.sin(q * PI) + i * 14;
+    g.save(); g.globalAlpha = Math.min(1, q * 7) * (1 - smoothstep(.82, 1, q));
+    pose(x, y, .72 - .1 * q, -.25 + q * 3.2 + i * .2);
+    bar(-82, -102, 164, 204, C.foam, 20); bar(-82, -102, 164, 52, i % 2 ? C.coral : C.gold, 18);
+    for (let r = 0; r < 3; r++) for (let cc = 0; cc < 4; cc++) disc(-52 + cc * 35, -20 + r * 38, 8, withAlpha(C.violet, .35));
+    g.restore(); g.restore();
+  }
+  // small desk scene
+  const deskY = 1436;
+  bar(0, deskY, W, H - deskY, gradient(0, deskY, 0, H, ["#1E4B68", "#112C46", "#0A172C"]), 0);
+  bar(0, deskY, W, 16, withAlpha(C.sky, .35), 0);
+  glow(540, deskY, 420, C.aqua, .16);
+  drawWoman(812, 1368, .63, { expr: "tired", arms: "facepalm", t: u, lookX: -.5, lookY: .2, tilt: .04 });
+  // laptop on desk
+  pose(264, 1320, 1, -.06);
+  shape("M-165 -112 L165 -112 L195 102 L-195 102Z", "#2D1A5A"); shape("M-145 -94 L145 -94 L170 82 L-170 82Z", gradient(0, -90, 0, 80, ["#FFE875", "#FF9C89", "#C86BFF"]));
+  cart(0, -4, .46, C.violet, u, true); parcel(-70, 34, .28, -.1, C.gold, C.coral);
+  bar(-210, 102, 420, 28, "#5C3EA6", 14); bar(-120, 112, 240, 10, "#A58CE8", 5);
+  g.restore();
+  title("Saatler geçti", u, C.foam);
+}
+function sahne3(u, p) {
+  bgV("#FFBC84", "#FF7389", "#8E3C87");
+  glow(W * .22, 480, 620, C.gold, .38);
+  dots(C.foam, .09, 120);
+  // window / wall shapes
+  pose(800, 560, 1, .04);
+  disc(0, 0, 190, withAlpha(C.foam, .2)); disc(0, 0, 148, gradient(0, -140, 0, 140, ["#6D3C9D", "#3D1662"]));
+  disc(48, -40, 42, C.gold); sparkle(-52, -30, 14, C.foam, u * .4); sparkle(30, 42, 9, C.foam, 1 + u * .3);
+  g.restore();
+  // approaching shopping icons
+  for (let i = 0; i < 5; i++) {
+    const x = 130 + i * 200 + 16 * Math.sin(u * 1.4 + i), y = 500 + (i % 2) * 110 + 8 * Math.cos(u * 1.8 + i);
+    g.save(); g.globalAlpha = .26; g.translate(x, y); g.rotate(.2 * Math.sin(u + i));
+    bar(-40, -40, 80, 80, C.foam, 18); heart(0, 0, .35, C.peach); g.restore();
+  }
+  const breath = 5 * Math.sin(u * 2.2);
+  drawWoman(505, 1038 + breath, 1.58, { expr: "sigh", arms: "sigh", t: u, tilt: -.035 + .01 * Math.sin(u * 1.5), lookX: .2, lookY: -.15 });
+  // big sigh puffs drifting from mouth
+  const mx = 505 + 20, my = 1038 - 112 * 1.58;
+  for (let i = 0; i < 4; i++) {
+    const q = frac(u * .46 + i * .24);
+    const x = mx + 110 + q * 330 + 30 * Math.sin(q * 5 + i), y = my - 30 - q * 190 - 40 * Math.sin(q * PI);
+    const rr = 42 + q * 70;
+    g.save(); g.globalAlpha = (1 - q) * (.8 - i * .1) * Math.min(1, q * 9);
+    disc(x, y, rr, C.foam); disc(x + rr * .55, y + rr * .15, rr * .65, C.foam); disc(x - rr * .5, y + rr * .2, rr * .58, C.foam);
+    disc(x + 8, y - 8, rr * .35, withAlpha(C.peach, .35)); g.restore();
+  }
+  // desk foreground
+  const dy = 1490;
+  bar(0, dy, W, H - dy, gradient(0, dy, 0, H, ["#4B2270", "#2A1147", "#160A2B"]), 0);
+  bar(0, dy, W, 14, withAlpha(C.gold, .45), 0);
+  pose(218, 1380, .9, -.05);
+  bar(-154, -112, 308, 208, "#241042", 26); bar(-134, -94, 268, 170, "#FFE7A8", 18);
+  cart(0, 0, .48, C.coral, u, true); parcel(-62, 42, .26, .1 * Math.sin(u * 3), C.aqua, C.coral);
+  bar(-210, 94, 420, 24, "#40205F", 12); g.restore();
+  mug(838, 1400, 1.25, u, C.foam, C.gold);
+  title("Of... puf...", u, C.gold);
+}
+function sahne4(u, p) {
+  bgV("#230C46", "#4B146F", "#180B35");
+  bgGlow("#230C46", "#2D1056", 540, 820, 700, C.pink, .28);
+  dots(C.foam, .06, 104);
+  // browser panel
+  const s = enterAt(u, .5);
+  pose(W / 2, 830, .94 * (0.92 + .08 * s));
+  browser(0, 0, 820, 790, u, { frame: "#1D0C3D", screen: gradient(0, -350, 0, 350, ["#2C165E", "#431B75", "#28124E"]), bar: "#59228E" });
+  // progress bar
+  bar(-320, -250, 640, 32, "rgba(10,4,28,0.5)", 16);
+  const prog = .74 + .035 * Math.sin(u * 4);
+  bar(-320, -250, 640 * prog, 32, gradient(-320, 0, 320, 0, [C.gold, C.coral, C.pink]), 16);
+  bar(-310 + 640 * prog * .4, -242, 60, 10, "rgba(255,255,255,0.45)", 5);
+  // loading spinner
+  pose(0, -70, 1, u * 2.6);
+  for (let i = 0; i < 8; i++) {
+    const a = i * PI / 4; g.strokeStyle = withAlpha(i % 2 ? C.aqua : C.coral, .4 + i * .07); g.lineWidth = 14; g.lineCap = "round";
+    g.beginPath(); g.arc(0, 0, 150, a, a + .24); g.stroke();
+  }
+  g.restore();
+  g.restore();
+  // orbiting product cards
+  const kinds = ["shirt", "headphones", "sneaker", "plant", "bag", "watch", "shirt", "headphones", "bag"];
+  const cols = [C.gold, C.aqua, "#FFB3D1", "#B8A6FF", "#FF977E", C.mint, C.peach, "#8CE9FF", "#FFD6EC"];
+  const acc = [C.coral, C.violet, C.pink, C.green, C.violet, C.coral, C.violet, C.coral, C.gold];
+  const orbitIn = enterAt(u, .45);
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * TAU + u * (i % 2 ? .52 : -.45);
+    const x = 540 + Math.cos(a) * 372 * orbitIn;
+    const y = 915 + Math.sin(a) * 420 * orbitIn;
+    const sc = (0.46 + 0.1 * Math.sin(u * 2 + i));
+    card(x, y, 160, 162, a * .55 + .15 * Math.sin(u * 2 + i), cols[i], kinds[i], acc[i], sc);
+  }
+  // central worried woman
+  drawWoman(540, 1270 + 3 * Math.sin(u * 8), .88, { expr: "worried", arms: "facepalm", t: u, tilt: .02 * Math.sin(u * 3), bob: 0 });
+  // little sweat drop / sparks
+  sparkle(766, 1030 + 10 * Math.sin(u * 5), 18, C.gold, u * .8);
+  sparkle(312, 1338, 12, C.aqua, 1 + u * .5);
+  title("Ne zaman bitecek?", u, C.foam);
+}
+function qpt(x1, y1, cx, cy, x2, y2, q) {
+  const m = 1 - q;
+  return [m * m * x1 + 2 * m * q * cx + q * q * x2, m * m * y1 + 2 * m * q * cy + q * q * y2];
+}
+function sahne5(u, p) {
+  bgV("#78EBF9", "#1B9BD8", "#0B4D82");
+  glow(180, 430, 380, C.gold, .45);
+  for (let i = 0; i < 5; i++) cloud(120 + frac(flecks[i][0] + u * .018) * 1000, 380 + i * 45, .25 + flecks[i][2] * .25, withAlpha(C.foam, .35));
+  const s = enterAt(u, .5);
+  // small world hub
+  globe(188, 560, 105, u, { speed: .08 });
+  pin(664, 898 + 4 * Math.sin(u * 4), .78 + .06 * s, C.coral, u);
+  const ring = frac(u * .55);
+  g.save(); g.strokeStyle = withAlpha(C.coral, 1 - ring); g.lineWidth = 8; g.beginPath(); g.arc(664, 876, 50 + ring * 90, 0, TAU); g.stroke(); g.restore();
+  // island
+  pose(540, 1080, 1.45 * (0.92 + .08 * s));
+  island(0, 0, 1, u);
+  // tiny houses and palm on island
+  bar(-88, -48, 64, 48, C.foam, 8); shape("M-104 -46 L-56 -82 L-8 -46Z", C.coral); bar(-74, -26, 14, 14, C.gold, 4);
+  bar(30, -24, 56, 42, C.peach, 8); shape("M18 -22 L58 -54 L98 -22Z", C.violet); bar(46, -6, 12, 12, C.gold, 4);
+  g.restore();
+  // route from world to island, blocked
+  const x1 = 230, y1 = 590, cx = 320, cy = 760, x2 = 650, y2 = 900;
+  curve(x1, y1, cx, cy, x2, y2, withAlpha(C.foam, .75), 9, [18, 22], -u * 90);
+  const mid = qpt(x1, y1, cx, cy, x2, y2, .52);
+  pose(mid[0], mid[1], 1, -.35);
+  bar(-112, -20, 224, 42, C.foam, 12); bar(-112, -20, 224, 42, withAlpha(C.coral, .9), 12);
+  for (let i = -2; i <= 2; i++) shape(`M${i * 44 - 14} -18 L${i * 44 + 14} -18 L${i * 44 + 6} 20 L${i * 44 - 22} 20Z`, C.foam);
+  bar(-78, 20, 16, 72, C.violet, 6); bar(62, 20, 16, 72, C.violet, 6);
+  g.restore();
+  disc(mid[0] + 18, mid[1] - 2, 42, C.midnight); disc(mid[0] + 18, mid[1] - 2, 34, C.coral);
+  shape(`M${mid[0]} ${mid[1] - 20} L${mid[0] + 36} ${mid[1] + 16} M${mid[0] + 36} ${mid[1] - 20} L${mid[0]} ${mid[1] + 16}`, C.foam, 9);
+  // sad parcel stuck before barrier
+  parcel(332, 700 + 8 * Math.sin(u * 4), 0.72, -.18 + .05 * Math.sin(u * 3), C.gold, C.coral, { face: "sad", top: "#FFE58A" });
+  sparkle(300, 620 + 10 * Math.sin(u * 3), 15, C.gold, u);
+  for (let i = 0; i < 3; i++) {
+    const q = frac(u * .4 + i * .33), x = 110 + i * 40 + q * 60, y = 1340 + i * 34 + 6 * Math.sin(u * 3 + i);
+    line(x, y, x + 120, y, withAlpha(C.foam, .25 * (1 - q)), 6, [22, 18], -u * 30);
+  }
+  title("Adres Kıbrıs", u, C.foam);
+}
+function sahne6(u, p) {
+  bgGlow("#0E2634", "#17365A", 540, 760, 860, C.sky, .22);
+  dots(C.foam, .06, 102);
+  const s = enterAt(u, .45);
+  pose(W / 2, 780, .94 * (0.93 + .07 * s));
+  browser(0, 0, 800, 690, u, { frame: "#1A1040", screen: gradient(0, -320, 0, 320, ["#182A52", "#24175E", "#141D46"]), bar: "#3A1A6D" });
+  // search field
+  bar(-330, -200, 660, 58, withAlpha(C.foam, .12), 29);
+  disc(-292, -171, 15, withAlpha(C.foam, .8)); line(-282, -161, -266, -145, withAlpha(C.foam, .8), 7);
+  bar(-248, -178, 190 + 40 * frac(u * .7), 14, withAlpha(C.foam, .35), 7);
+  if (frac(u * 1.5) < .55) bar(-48 + 40 * frac(u * .7), -188, 8, 34, C.gold, 4);
+  // bright result popup
+  const pop = Easing.easeOutBack(clamp((u - .12) / .42, 0, 1), 1.5);
+  glow(0, 80, 260, C.gold, .38 + .06 * Math.sin(u * 4));
+  pose(0, 80, .78 + .22 * pop, 0.025 * Math.sin(u * 1.6));
+  bar(-290, -220, 580, 430, "rgba(10,4,30,0.35)", 36);
+  bar(-290, -236, 580, 432, C.foam, 36);
+  bar(-274, -220, 548, 86, gradient(-274, 0, 274, 0, [C.gold, "#FFE98A"]), 28);
+  heart(-218, -178, .55, C.coral); pin(-155, -180, .44, C.pink, u);
+  for (let i = 0; i < 3; i++) disc(150 + i * 34, -177, 12, withAlpha(C.violet, .25));
+  // brand parcel emblem
+  pose(0, 24, 1.25, .04 * Math.sin(u * 2));
+  parcel(0, 0, 1.0, 0, C.gold, C.coral, { mark: C.pink });
+  g.restore();
+  checkBadge(180, 142, 48, u, C.green);
+  pin(-198, 128, .62, C.pink, u);
+  sparkle(120, -74 + 8 * Math.sin(u * 4), 20, C.gold, u * .6);
+  sparkle(-152, -52, 14, C.pink, 1 + u * .4);
+  g.restore();
+  // scanning beam over screen
+  g.save(); g.globalAlpha = .16 + .05 * Math.sin(u * 5);
+  bar(-280, -150 + frac(u * .45) * 380, 560, 46, C.aqua, 23); g.restore();
+  g.restore();
+  drawWoman(264, 1368, .86, { expr: "surprised", arms: "point", t: u, lookX: .78, lookY: -.62, tilt: -.055, bob: 3 * Math.sin(u * 4) });
+  sparkle(805, 1010 + 12 * Math.sin(u * 4), 20, C.gold, u * .8);
+  sparkle(900, 1190, 13, C.aqua, u * .5 + 1);
+  title("Kargom Kıbrıs mı?", u, C.gold);
+}
+function sahne7(u, p) {
+  bgV("#FFD349", "#FFA76C", "#C54C88");
+  glow(800, 600, 580, C.foam, .3);
+  dots(C.violet, .09, 118);
+  for (let i = 0; i < 7; i++) {
+    const q = frac(flecks[i][0] + u * .04);
+    sparkle(110 + q * 860, 400 + flecks[i][1] * 1000, 10 + flecks[i][2] * 12, withAlpha(C.foam, .6), u * .5 + i);
+  }
+  // giant question mark made from bold vector strokes
+  const qBob = 10 * Math.sin(u * 2.4);
+  pose(692, 610 + qBob, 1.08 + .04 * enterAt(u, .5), .06 * Math.sin(u * 1.8));
+  glow(0, -40, 280, C.violet, .22);
+  shape("M-82 -98 Q-82 -214 8 -214 Q104 -214 104 -112 Q104 -44 32 -18 L32 52", C.violet, 62);
+  shape("M-82 -98 Q-82 -214 8 -214 Q104 -214 104 -112 Q104 -44 32 -18 L32 52", C.foam, 36);
+  disc(32, 140, 30, C.violet); disc(32, 140, 18, C.foam);
+  g.restore();
+  // floating icon bubbles
+  const bob1 = 10 * Math.sin(u * 2.6), bob2 = 12 * Math.sin(u * 2.1 + 1),
+    bob3 = 9 * Math.sin(u * 2.9 + 2), bob4 = 11 * Math.sin(u * 2.3 + 3);
+  pose(806, 1010 + bob1, .8, .1 * Math.sin(u * 1.5));
+  disc(0, 0, 78, C.foam); parcel(0, 4, .58, -.1, C.gold, C.coral); g.restore();
+  pose(826, 1310 + bob2, .76, -.08 * Math.sin(u * 1.8));
+  disc(0, 0, 74, C.aqua); bagIcon(0, 2, .62, C.violet, C.gold); g.restore();
+  pose(650, 1430 + bob3, .62, .08 * Math.sin(u * 2));
+  disc(0, 0, 60, "#FFB3D1"); heart(0, 2, .56, C.pink); g.restore();
+  pose(900, 1540 + bob4, .6, 0);
+  disc(0, 0, 56, C.mint); pin(0, 6, .55, C.deep, u); g.restore();
+  // woman thinking
+  drawWoman(300, 1165, 1.02, { expr: "curious", arms: "think", t: u, lookX: .75, lookY: -.5, tilt: .085 + .025 * Math.sin(u * 2), bob: 3 * Math.sin(u * 2.2) });
+  sparkle(560, 1180 + 8 * Math.sin(u * 3), 15, C.foam, u * .6);
+  title("O da ne?", u, C.foam);
+}
+function sahne8(u, p) {
+  bgV("#78EBF9", "#56FFE8", "#2A9BD6");
+  glow(160, 330, 380, C.gold, .42);
+  for (let i = 0; i < 5; i++) cloud(80 + frac(flecks[i][0] + u * .024) * 1040, 380 + (i % 3) * 80, .22 + flecks[i][2] * .22, withAlpha(C.foam, .42));
+  const s = enterAt(u, .5);
+  // global shop hub
+  globe(272, 700, 210, u, { speed: .055 });
+  pose(272, 470 + 12 * Math.sin(u * 3), .78, .2 * Math.sin(u * 2));
+  disc(0, 0, 66, C.gold); bagIcon(0, 3, .58, C.coral, C.foam); g.restore();
+  pose(480, 720 + 10 * Math.sin(u * 2.6 + 1), .62, -.15 * Math.sin(u * 2));
+  disc(0, 0, 52, C.pink); heart(0, 0, .48, C.foam); g.restore();
+  pose(105, 860 + 10 * Math.sin(u * 2.2 + 2), .6, .2 * Math.sin(u * 1.8));
+  disc(0, 0, 52, C.violet); drawProduct("headphones", 0, 0, .48, C.gold, C.coral); g.restore();
+  // house + doorway on lower right
+  pose(772, 1140, .93 * (0.92 + .08 * s));
+  shape("M-242 -232 L0 -396 L242 -232 L214 -196 L-214 -196Z", C.coral);
+  bar(112, -395, 58, 130, C.pink, 14); bar(110, -400, 62, 28, C.gold, 10);
+  bar(-210, -212, 420, 488, "#4B2487", 28);
+  g.restore();
+  doorway(772, 1178, .9 * (0.92 + .08 * s), .78 + .06 * Math.sin(u * 2.2), u, { frame: C.violet, door: "#2B7A8F", inner1: "#FFF1A6", inner2: "#FFBC84", inner3: "#FF7389" });
+  // routes with flying parcels
+  const routes = [
+    [260, 610, 330, 820, 760, 990, C.coral],
+    [290, 680, 420, 890, 720, 1090, C.gold],
+    [220, 760, 330, 960, 790, 1210, C.pink],
+  ];
+  routes.forEach(([x1, y1, cx, cy, x2, y2, col], i) => {
+    curve(x1, y1, cx, cy, x2, y2, withAlpha(C.foam, .85), 8, [16, 20], -u * 80 - i * 12);
+    for (let j = 0; j < 2; j++) {
+      const q = frac(u * (.42 + i * .07) + i * .27 + j * .5);
+      const pt = qpt(x1, y1, cx, cy, x2, y2, q);
+      const q2 = qpt(x1, y1, cx, cy, x2, y2, q + .02);
+      const rot = Math.atan2(q2[1] - pt[1], q2[0] - pt[0]);
+      parcel(pt[0], pt[1], .46 - .1 * q, rot * .35, [C.gold, C.aqua, "#FFB3D1"][i], [C.coral, C.pink, C.violet][i]);
+    }
+  });
+  sparkle(832, 902 + 8 * Math.sin(u * 4), 22, C.gold, u * .7);
+  sparkle(612, 1010 + 8 * Math.sin(u * 3 + 1), 14, C.foam, u * .5);
+  pin(752, 880 + 5 * Math.sin(u * 4), .56, C.coral, u);
+  title("Dünyadan kapına", u, C.gold);
+}
+function sahne9(u, p) {
+  bgV("#2A0E3E", "#6D2560", "#C45062");
+  glow(560, 760, 600, C.gold, .3);
+  dots(C.foam, .06, 108);
+  // hallway walls & floor
+  shape("M0 1310 L1080 1310 L1080 1920 L0 1920Z", gradient(0, 1310, 0, 1920, ["#7B3457", "#4A1D44", "#2A1030"]));
+  bar(0, 1296, W, 18, withAlpha(C.gold, .35), 0);
+  for (let i = 0; i < 5; i++) line(540 + (i - 2) * 260, 1316, 540 + (i - 2) * 520, 1920, withAlpha(C.foam, .1), 5);
+  // wallpaper arch shapes
+  for (let i = 0; i < 4; i++) { g.save(); g.globalAlpha = .1; bar(40 + i * 280, 380, 180, 860, C.foam, 90); g.restore(); }
+  // potted plant left
+  pose(136, 1305, 1, .03 * Math.sin(u * 1.5));
+  shape("M-58 -90 L58 -90 L44 62 L-44 62Z", C.coral); bar(-66, -100, 132, 24, C.gold, 12);
+  for (let i = 0; i < 5; i++) { const a = -PI * .5 + (i - 2) * .36; oval(Math.cos(a) * 74, -120 + Math.sin(a) * 82, 28, 62, i % 2 ? C.green : "#35B879", 0, a + PI * .5); }
+  g.restore();
+  // door with knock shake
+  const kn = pulse(u, .10, 18) + pulse(u, .44, 18);
+  const shake = 5 * Math.sin(u * 70) * kn;
+  // ceiling lamp
+  line(860, 300, 860, 430, C.violet, 10); glow(860, 500, 200, C.gold, .32);
+  shape("M780 440 L940 440 L980 520 L740 520Z", C.gold); oval(860, 520, 120, 22, "#FFF1A6");
+  doorway(560 + shake, 950, 1.4, 0, u, { frame: "#3A165A", door: "#2E8196", mat: C.gold });
+  // handle highlight & plate
+  disc(560 + shake + 14, 968, 20, C.gold); disc(548 + shake + 14, 956, 7, C.foam);
+  bar(468 + shake, 730, 184, 64, withAlpha(C.foam, .14), 18);
+  for (let i = 0; i < 3; i++) disc(504 + i * 56 + shake, 762, 11, C.gold);
+  // knock ripples on right panel
+  for (const at of [.10, .44]) {
+    const k = clamp(1 - Math.max(0, u - at) / .32, 0, 1);
+    if (u >= at && k > 0) {
+      for (let i = 0; i < 3; i++) {
+        g.save(); g.strokeStyle = withAlpha(i % 2 ? C.gold : C.foam, k * (.9 - i * .2)); g.lineWidth = 12 - i * 2; g.lineCap = "round";
+        g.beginPath(); g.arc(704 + shake, 842, 24 + (1 - k) * 150 + i * 26, -.9, .9); g.stroke(); g.restore();
+      }
+      sparkle(704 + shake, 842, 42 * k, C.gold, u * 2);
+      sparkle(664 + shake, 804, 18 * k, C.foam, 1);
+    }
+  }
+  // knocking hand / sleeve from right
+  const contact = u - .1 < .16 && u >= .1 ? pulse(u, .12, 20) : (u >= .44 && u - .44 < .16 ? pulse(u, .46, 20) : 0);
+  const hx = 762 - 28 * contact, hy = 852 - 8 * contact;
+  g.strokeStyle = C.coral; g.lineWidth = 74; g.lineCap = "round"; g.beginPath(); g.moveTo(1010, 1040); g.lineTo(hx + 60, hy + 28); g.stroke();
+  g.strokeStyle = withAlpha(C.white, .13); g.lineWidth = 22; g.beginPath(); g.moveTo(990, 1020); g.lineTo(hx + 76, hy + 18); g.stroke();
+  disc(hx, hy, 48, SKIN2); disc(hx - 12, hy - 10, 18, withAlpha(C.white, .2));
+  for (let i = 0; i < 3; i++) disc(hx - 24 + i * 18, hy - 30 + (i === 1 ? -8 : 0), 13, SKIN1);
+  sparkle(900, 590 + 10 * Math.sin(u * 4), 16, C.gold, u * .5);
+  title("Tık tık!", u, C.gold);
+}
+function sahne10(u, p) {
+  bgV("#FFBC84", "#FF6F86", "#71317F");
+  glow(760, 1000, 720, C.gold, .5);
+  dots(C.foam, .08, 120);
+  const s = enterAt(u, .45);
+  // open door / bright interior
+  doorway(780, 990, 1.18 * (0.93 + .07 * s), 1, u, { frame: C.violet, door: "#2B7A8F", inner1: "#FFF7B8", inner2: "#FFD06A", inner3: "#FF8A78", mat: C.gold });
+  // small heart / sparkles in doorway glow
+  for (let i = 0; i < 6; i++) {
+    const q = frac(u * .3 + i * .17);
+    sparkle(650 + i * 55 + 18 * Math.sin(u * 2 + i), 630 + q * 280, 10 + i * 2.5, withAlpha(C.foam, .7 * (1 - q * .5)), u * .5 + i);
+  }
+  // woman celebrating
+  drawWoman(276, 1150, .96, { expr: "excited", arms: "cheer", t: u, lookX: .7, lookY: -.2, tilt: -.04, bob: 5 * Math.sin(u * 5) });
+  // big safe parcel
+  const bob = 9 * Math.sin(u * 3.2);
+  glow(618, 1330 + bob, 310, C.gold, .5);
+  parcel(626, 1316 + bob, 1.32, .04 * Math.sin(u * 2.4), C.gold, C.coral, { mark: C.pink });
+  oval(626, 1412 + bob, 116, 20, "rgba(18,9,43,0.26)");
+  checkBadge(752, 1178 + bob, 58, u, C.green);
+  shieldIcon(476, 1192 - 6 * Math.sin(u * 2.5), .58, C.aqua, u);
+  sparkle(820, 1270 + 8 * Math.sin(u * 4), 21, C.gold, u * .7);
+  sparkle(420, 1400, 15, C.foam, u * .5 + 1);
+  heart(878, 1150 + 8 * Math.sin(u * 3), .5, C.pink);
+  title("Kapında!", u, C.gold);
+}
+function sahne11(u, p) {
+  bgV("#FF5770", "#ED278F", "#5B238B");
+  glow(540, 790, 650, C.gold, .34);
+  // rotating celebration rays
+  for (let i = 0; i < 14; i++) {
+    const a = i * TAU / 14 + u * .22;
+    g.save(); g.translate(540, 820); g.rotate(a); g.globalAlpha = .1;
+    poly([[0, 0], [1300, -120], [1300, 120]], C.foam); g.restore();
+  }
+  // falling confetti
+  const conf = [C.gold, C.aqua, C.foam, "#FFB3D1", "#B8A6FF"];
+  for (let i = 0; i < 22; i++) {
+    const q = frac(flecks[i][1] + u * (.18 + flecks[i][2] * .16));
+    const x = 50 + flecks[i][0] * 980 + 24 * Math.sin(u * 3 + i), y = 330 + q * 1160;
+    g.save(); g.globalAlpha = .8; g.translate(x, y); g.rotate(u * 4 + i);
+    if (i % 3 === 0) heart(0, 0, .26, conf[i % 5]);
+    else if (i % 3 === 1) bar(-10, -16, 20, 32, conf[i % 5], 6);
+    else disc(0, 0, 11, conf[i % 5]);
+    g.restore();
+  }
+  // woman hugging big parcel
+  const bob = 6 * Math.sin(u * 3.6);
+  drawWoman(540, 990 + bob, 1.14, { expr: "happy", arms: "box", t: u, lookX: 0, lookY: .1, tilt: .035 * Math.sin(u * 2.8), bob: 0 });
+  glow(540, 1190 + bob, 300, C.gold, .42);
+  parcel(540, 1188 + bob, 1.42, .035 * Math.sin(u * 3), C.gold, C.coral, { mark: C.pink, top: "#FFE58A" });
+  // goodies bursting from top
+  const up = 12 * Math.sin(u * 3.2);
+  pose(382, 1010 + up, 1.06, -.2 + .06 * Math.sin(u * 2));
+  disc(0, 0, 62, C.aqua); drawProduct("headphones", 0, 0, .62, C.coral, C.gold); g.restore();
+  pose(708, 1000 - up, 1.02, .18 + .05 * Math.sin(u * 2.3));
+  disc(0, 0, 62, C.gold); bagIcon(0, 2, .6, C.violet, C.foam); g.restore();
+  pose(530, 916 + 9 * Math.sin(u * 4), .74, .08 * Math.sin(u * 3));
+  disc(0, 0, 52, C.foam); heart(0, 2, .48, C.coral); g.restore();
+  sparkle(820, 670 + 10 * Math.sin(u * 4), 26, C.gold, u * .8);
+  sparkle(238, 720 + 9 * Math.sin(u * 3.6), 19, C.foam, u * .5 + 1);
+  sparkle(860, 1320, 16, C.aqua, u * .6 + 2);
+  title("Tamamdır!", u, C.gold);
+}
+function sahne12(u, p) {
+  bgV("#56FFE8", "#78EBF9", "#3184FF");
+  glow(610, 880, 650, C.gold, .42);
+  // rotating sunburst
+  for (let i = 0; i < 16; i++) {
+    const a = i * TAU / 16 - u * .18;
+    g.save(); g.translate(610, 880); g.rotate(a); g.globalAlpha = .16;
+    poly([[0, 0], [1300, -90], [1300, 90]], i % 2 ? C.foam : C.gold); g.restore();
+  }
+  dots(C.violet, .06, 120);
+  // woman beside reveal
+  drawWoman(242, 1210, .96, { expr: "excited", arms: "cheer", t: u, lookX: .8, lookY: -.45, tilt: .035, bob: 5 * Math.sin(u * 4.6) });
+  // open box
+  const s = enterAt(u, .45);
+  pose(620, 1210, 1.12 * (0.9 + .1 * s));
+  openBox(0, 0, 1.1, u, { body: C.coral, flap: C.gold, tape: C.aqua });
+  g.restore();
+  // hero headphones floating above
+  const fl = 14 * Math.sin(u * 3.4);
+  glow(622, 780 + fl, 300, C.gold, .55);
+  pose(622, 782 + fl, 1.65, .1 * Math.sin(u * 2.2));
+  disc(0, 0, 184, "rgba(255,255,255,0.25)");
+  drawProduct("headphones", 0, 0, 1.28, C.coral, C.gold);
+  g.restore();
+  checkBadge(852, 650 + 6 * Math.sin(u * 4), 72, u, C.green);
+  shieldIcon(378, 720 - 6 * Math.sin(u * 3), .82, C.pink, u);
+  sparkle(530, 572 + 10 * Math.sin(u * 4), 30, C.foam, u * .8);
+  sparkle(744, 600 + 8 * Math.sin(u * 3.2), 22, C.gold, u * .5 + 1);
+  sparkle(816, 1060, 18, C.foam, u * .7 + 2);
+  for (let i = 0; i < 6; i++) {
+    const a = i * TAU / 6 + u * .5;
+    sparkle(622 + Math.cos(a) * 300, 880 + Math.sin(a) * 250, 13 + 4 * Math.sin(u * 3 + i), C.gold, a);
+  }
+  title("İşte bu!", u, C.gold);
+}
+function qMark(x, y, s, rot = 0, fill = C.gold, edge = C.foam) {
+  pose(x, y, s, rot);
+  shape("M-82 -98 Q-82 -214 8 -214 Q104 -214 104 -112 Q104 -44 32 -18 L32 52", "#160A33", 74);
+  shape("M-82 -98 Q-82 -214 8 -214 Q104 -214 104 -112 Q104 -44 32 -18 L32 52", edge, 54);
+  shape("M-82 -98 Q-82 -214 8 -214 Q104 -214 104 -112 Q104 -44 32 -18 L32 52", fill, 34);
+  disc(32, 140, 36, "#160A33"); disc(32, 140, 24, fill);
+  g.restore();
+}
+function sahne13(u, p) {
+  bgV("#78EBF9", "#56FFE8", "#2F8BFF");
+  glow(180, 380, 380, C.gold, .45);
+  for (let i = 0; i < 6; i++) cloud(60 + frac(flecks[i][0] + u * .022) * 1080, 400 + (i % 3) * 75, .22 + flecks[i][2] * .22, withAlpha(C.foam, .45));
+  // big open world behind
+  globe(540, 960, 292, u, { speed: .06 });
+  // tilted orbit rings + shopping items
+  g.save(); g.translate(540, 960); g.rotate(-.2 + .04 * Math.sin(u * 1.4));
+  g.strokeStyle = withAlpha(C.foam, .5); g.lineWidth = 5; g.setLineDash([14, 18]); g.lineDashOffset = -u * 60;
+  g.beginPath(); g.ellipse(0, 0, 395, 150, 0, 0, TAU); g.stroke(); g.restore();
+  for (let i = 0; i < 3; i++) {
+    const a = u * (.62 + i * .06) + i * 2.1;
+    const x = 540 + Math.cos(a) * 390, y = 960 + Math.sin(a) * 150 - 58;
+    pose(x, y, .7 + .08 * Math.sin(u * 2 + i), .2 * Math.sin(a), 1 + .1 * Math.sin(a));
+    if (i === 0) parcel(0, 0, .72, -.2 * Math.sin(a), C.gold, C.coral);
+    else if (i === 1) { disc(0, 0, 55, C.coral); bagIcon(0, 2, .58, C.foam, C.gold); }
+    else { disc(0, 0, 55, C.pink); heart(0, 0, .5, C.foam); }
+    g.restore();
+  }
+  // woman with arms wide in front
+  drawWoman(540, 1380, .84, { expr: "excited", arms: "wide", t: u, lookX: .1, lookY: -.6, tilt: .025 * Math.sin(u * 2), bob: 5 * Math.sin(u * 3.4) });
+  sparkle(866, 630 + 10 * Math.sin(u * 4), 27, C.gold, u * .8);
+  sparkle(190, 660 + 8 * Math.sin(u * 3.4), 19, C.foam, u * .5 + 1);
+  sparkle(888, 1270, 17, C.foam, u * .6 + 2);
+  heart(160, 1130 + 8 * Math.sin(u * 3), .55, C.coral);
+  title("Özgür alışveriş", u, C.gold);
+}
+function sahne14(u, p) {
+  bgV("#0B1F3A", "#123568", "#1C5687");
+  dots(C.foam, .08, 110);
+  glow(540, 860, 780, C.aqua, .22);
+  // globe center
+  globe(540, 900, 300, u, { speed: .055 });
+  // orbital rings at different tilts
+  const orbits = [
+    { rx: 470, ry: 170, rot: -.36, speed: .55, col: C.gold },
+    { rx: 420, ry: 250, rot: .55, speed: -.46, col: C.coral },
+    { rx: 500, ry: 130, rot: .12, speed: .38, col: C.aqua },
+  ];
+  orbits.forEach((o, i) => {
+    g.save(); g.translate(540, 900); g.rotate(o.rot);
+    g.strokeStyle = withAlpha(o.col, .5); g.lineWidth = 5; g.setLineDash([12, 18]); g.lineDashOffset = -u * 70 * Math.sign(o.speed);
+    g.beginPath(); g.ellipse(0, 0, o.rx, o.ry, 0, 0, TAU); g.stroke(); g.restore();
+    const a = u * o.speed + i * 2.2;
+    const ox = Math.cos(a) * o.rx, oy = Math.sin(a) * o.ry;
+    const wx = 540 + ox * Math.cos(o.rot) - oy * Math.sin(o.rot);
+    const wy = 900 + ox * Math.sin(o.rot) + oy * Math.cos(o.rot);
+    if (i === 1) { plane(wx, wy, .68, a + o.rot + .5, C.foam, C.coral); sparkle(wx - 28, wy + 22, 12, C.gold, a); }
+    else parcel(wx, wy, .56, .18 * Math.sin(a), i === 0 ? C.gold : "#FFB3D1", i === 0 ? C.coral : C.pink);
+  });
+  // pins lighting up around the globe
+  const pins = [[400, 790, C.coral], [710, 830, C.gold], [580, 1085, C.pink], [350, 1010, C.aqua]];
+  pins.forEach(([x, y, col], i) => {
+    const bob = 7 * Math.sin(u * 4 + i);
+    const k = 1 + .1 * Math.sin(u * 4 + i);
+    pin(x, y + bob, .56 * k, col, u);
+    const rr = frac(u * .6 + i * .25);
+    g.save(); g.strokeStyle = withAlpha(col, 1 - rr); g.lineWidth = 5; g.beginPath(); g.arc(x, y - 16 + bob, 28 + rr * 58, 0, TAU); g.stroke(); g.restore();
+  });
+  // flight arcs
+  curve(170, 480, 500, 250, 900, 600, withAlpha(C.foam, .65), 7, [14, 20], -u * 80);
+  curve(130, 1300, 350, 1550, 930, 1360, withAlpha(C.gold, .55), 7, [14, 20], -u * 70);
+  plane(900, 600 + 8 * Math.sin(u * 3), .8, -.45, C.foam, C.pink);
+  plane(130, 1300, .65, .45, C.gold, C.coral);
+  sparkle(840, 440 + 10 * Math.sin(u * 4), 22, C.gold, u * .7);
+  sparkle(220, 1450, 17, C.foam, u * .5 + 1);
+  heart(880, 1150 + 8 * Math.sin(u * 3), .5, C.coral);
+  title("Sınır yok!", u, C.gold);
+}
+function sahne15(u, p) {
+  bgV("#100B2A", "#28114F", "#491B72");
+  // curtains
+  for (const side of [-1, 1]) {
+    g.save(); g.translate(side < 0 ? 0 : W, 0); g.scale(side < 0 ? 1 : -1, 1);
+    shape(`M0 0 L176 0 Q126 360 ${170 + 12 * Math.sin(u * 1.3)} 760 Q130 1220 190 1920 L0 1920Z`, "#4C1C78");
+    shape(`M0 0 L112 0 Q72 420 112 860 Q76 1300 126 1920 L0 1920Z`, "#6B2699");
+    shape(`M0 0 L38 0 Q16 500 38 1010 Q18 1480 44 1920 L0 1920Z`, C.pink);
+    g.restore();
+  }
+  // spotlight beam
+  g.save(); g.globalAlpha = .16 + .02 * Math.sin(u * 3);
+  poly([[540, -40], [890, 1450], [190, 1450]], gradient(0, 0, 0, 1450, [withAlpha(C.gold, .85), withAlpha(C.gold, .15), withAlpha(C.gold, 0)]));
+  g.restore();
+  glow(540, 1100, 470, C.gold, .24 + .04 * Math.sin(u * 2.5));
+  // floor ellipse
+  oval(540, 1460, 440, 120, withAlpha(C.midnight, .38));
+  // mystery parcel
+  const bob = 7 * Math.sin(u * 2.8);
+  glow(400, 1100 + bob, 260, C.pink, .34);
+  parcel(400, 1110 + bob, 1.28, -.06 + .03 * Math.sin(u * 2.2), C.coral, C.gold, { mark: C.gold, top: "#FF8B9F" });
+  // bow on top
+  pose(400, 1016 + bob, .9, .03 * Math.sin(u * 2));
+  shape("M0 0 C-84 -76 -128 -4 -58 26 C-26 40 -4 16 0 0Z", C.gold);
+  shape("M0 0 C84 -76 128 -4 58 26 C26 40 4 16 0 0Z", C.gold);
+  disc(0, 4, 24, C.pink); g.restore();
+  // glowing question mark above
+  glow(400, 740 + 10 * Math.sin(u * 3), 190, C.gold, .34);
+  qMark(400, 760 + 10 * Math.sin(u * 3), .82 + .03 * Math.sin(u * 2.2), .05 * Math.sin(u * 2), C.gold, C.foam);
+  // woman curious at right
+  drawWoman(798, 1235, .98, { expr: "curious", arms: "think", t: u, lookX: -.8, lookY: -.35, tilt: -.065 + .02 * Math.sin(u * 2), bob: 3 * Math.sin(u * 2.2) });
+  // floating mini boxes & sparkles
+  for (let i = 0; i < 4; i++) {
+    const x = 180 + i * 190 + 14 * Math.sin(u * 2 + i), y = 560 + (i % 2) * 110 + 8 * Math.cos(u * 2.4 + i);
+    parcel(x, y, .28, .2 * Math.sin(u * 2 + i), [C.gold, C.aqua, C.mint, "#FFB3D1"][i], [C.coral, C.violet, C.pink, C.coral][i]);
+  }
+  sparkle(650, 670 + 10 * Math.sin(u * 4), 22, C.gold, u * .8);
+  sparkle(250, 1300 + 8 * Math.sin(u * 3), 17, C.foam, u * .5 + 1);
+  title("Sırrı ne?", u, C.gold);
+}
+function sahne16(u, p) {
+  const open = Easing.easeInOutCubic(clamp((u - .08) / .75, 0, 1));
+  // bright revealed world
+  bgV("#FFBC84", "#56FFE8", "#3184FF");
+  glow(770, 880, 650, C.gold, .55);
+  for (let i = 0; i < 18; i++) {
+    const a = i * TAU / 18 + u * .55;
+    g.save(); g.translate(770, 880); g.rotate(a); g.globalAlpha = .17;
+    poly([[0, 0], [1200, -78], [1200, 78]], i % 2 ? C.foam : C.gold); g.restore();
+  }
+  dots(C.violet, .06, 120);
+  // reveal gifts on right
+  const bob = 10 * Math.sin(u * 3.4);
+  glow(770, 900 + bob, 300, C.gold, .45);
+  parcel(770, 920 + bob, 1.35, .06 * Math.sin(u * 2.4), C.gold, C.coral, { mark: C.pink });
+  pose(920, 1120 + 8 * Math.sin(u * 3 + 1), 1.05, .12 * Math.sin(u * 2));
+  disc(0, 0, 72, C.aqua); bagIcon(0, 2, .68, C.violet, C.gold); g.restore();
+  pose(596, 690 + 8 * Math.sin(u * 3.2 + 2), .9, -.12 * Math.sin(u * 2));
+  disc(0, 0, 64, C.pink); heart(0, 2, .6, C.foam); g.restore();
+  checkBadge(914, 756 + 7 * Math.sin(u * 4), 62, u, C.green);
+  sparkle(650, 600 + 10 * Math.sin(u * 4), 26, C.gold, u * .8);
+  sparkle(910, 1000, 18, C.foam, u * .5 + 1);
+  // dark curtain sweeping left, wavy edge
+  const edge = 250 - 190 * open + 18 * Math.sin(u * 2.6);
+  shape(`M0 0 L${edge} 0 Q${edge - 70} 280 ${edge + 18} 620 Q${edge - 45} 980 ${edge + 26} 1320 Q${edge - 35} 1640 ${edge + 12} 1920 L0 1920Z`, "#2B114F");
+  shape(`M0 0 L${edge * .8} 0 Q${edge * .8 - 45} 420 ${edge * .8 + 14} 840 Q${edge * .8 - 28} 1320 ${edge * .8 + 22} 1920 L0 1920Z`, "#4B1E7C");
+  shape(`M0 0 L${edge * .42} 0 Q${edge * .42 - 22} 520 ${edge * .42 + 10} 1020 Q${edge * .42 - 14} 1480 ${edge * .42 + 12} 1920 L0 1920Z`, C.pink);
+  // woman on left, pointing to reveal
+  drawWoman(330, 1230, 1.02, { expr: "wink", arms: "point", t: u, lookX: .8, lookY: -.25, tilt: .025 * Math.sin(u * 2), bob: 4 * Math.sin(u * 3.2) });
+  sparkle(520, 1120 + 8 * Math.sin(u * 4), 20, C.gold, u * .7);
+  title("Hazır mısın?", u, C.foam);
+}
+function sahne17(u, p) {
+  bgV("#091F1D", "#143B33", "#071718");
+  dots(C.aqua, .08, 104);
+  glow(540, 820, 760, C.aqua, .16);
+  // dotted grid nodes / route
+  const nodes = [
+    [250, 490, C.indigo, C.aqua],
+    [800, 735, C.violet, C.gold],
+    [300, 1010, C.coral, C.green],
+    [790, 1270, C.deep, C.gold],
+  ];
+  for (let i = 0; i < 3; i++) {
+    const A = nodes[i], B = nodes[i + 1];
+    const cx = i % 2 === 0 ? 760 : 390, cy = (A[1] + B[1]) / 2 - 40;
+    curve(A[0], A[1], cx, cy, B[0], B[1], withAlpha(C.aqua, .48), 12, [18, 24], -u * 95 - i * 30);
+    for (let j = 0; j < 2; j++) {
+      const q = frac(u * .38 + i * .31 + j * .48);
+      const pt = qpt(A[0], A[1], cx, cy, B[0], B[1], q);
+      glow(pt[0], pt[1], 34, C.gold, .5);
+      disc(pt[0], pt[1], 10, C.foam);
+      sparkle(pt[0], pt[1], 12, C.gold, u * 2);
+    }
+  }
+  // node 1: world shop
+  glow(250, 490, 200, C.aqua, .3);
+  disc(250, 490, 148, withAlpha(C.midnight, .5)); disc(250, 490, 140, C.indigo);
+  globe(250, 490, 108, u, { speed: .07, glowA: 0 });
+  pose(346, 548 + 6 * Math.sin(u * 3), .8, -.06 * Math.sin(u * 2));
+  disc(0, 0, 62, C.gold); cart(0, 4, .46, C.coral, u, true); g.restore();
+  // node 2: plane hub
+  glow(800, 735, 200, C.gold, .3);
+  disc(800, 735, 148, withAlpha(C.midnight, .5)); disc(800, 735, 140, C.violet);
+  g.save(); g.translate(800, 735); g.rotate(-.2); disc(0, 0, 102, withAlpha(C.foam, .12)); g.restore();
+  plane(790, 728 + 6 * Math.sin(u * 2.8), 1.02, -.28 + .04 * Math.sin(u * 2), C.foam, C.coral);
+  parcel(882, 802 + 5 * Math.sin(u * 3.4), .48, .1 * Math.sin(u * 2.5), C.gold, C.pink);
+  // node 3: island hub
+  glow(300, 1010, 220, C.green, .24);
+  disc(300, 1010, 150, withAlpha(C.midnight, .45)); disc(300, 1010, 140, C.suit);
+  island(300, 1022, .56, u);
+  pin(350, 978 + 4 * Math.sin(u * 4), .48, C.coral, u);
+  parcel(236, 1034 + 4 * Math.sin(u * 3), .42, .05 * Math.sin(u * 2), C.gold, C.coral);
+  // node 4: van + door
+  glow(790, 1270, 220, C.gold, .28);
+  disc(790, 1270, 148, withAlpha(C.midnight, .5)); disc(790, 1270, 140, C.deep);
+  van(748, 1272 + 4 * Math.sin(u * 3.2), .68, u, C.coral, C.gold);
+  pin(892, 1216 + 5 * Math.sin(u * 4), .5, C.pink, u);
+  checkBadge(916, 1310, 42, u, C.green);
+  // central trust shield
+  shieldIcon(548, 855 + 5 * Math.sin(u * 3), .82, C.green, u);
+  sparkle(558, 748 + 6 * Math.sin(u * 4), 16, C.gold, u * .7);
+  // little floating parcels & marks
+  for (let i = 0; i < 4; i++) {
+    const x = 120 + i * 260 + 18 * Math.sin(u * 2 + i), y = 600 + (i % 2) * 90 + 8 * Math.cos(u * 2.2 + i);
+    sparkle(x, y, 10 + i * 2, withAlpha(C.aqua, .65), u * .5 + i);
+  }
+  title("Kapına kadar", u, C.gold);
+}
+function sahne18(u, p) {
+  bgV("#1C1247", "#3B1D67", "#7A2E7D");
+  glow(150, 710, 480, C.gold, .4);
+  dots(C.foam, .06, 110);
+  // hanging lamp
+  const sway = .06 * Math.sin(u * 1.6);
+  pose(150, 430, 1, sway);
+  line(0, -200, 0, 0, C.violet, 10);
+  glow(0, 70, 240, C.gold, .42);
+  shape("M-94 0 L94 0 L132 104 L-132 104Z", C.gold); oval(0, 104, 126, 22, "#FFF1A6"); disc(0, 112, 28, C.foam);
+  g.restore();
+  // armchair behind woman
+  pose(330, 1300, 1);
+  bar(-248, -180, 496, 420, "#2E707E", 130);
+  bar(-316, -40, 150, 350, "#3A9090", 68); bar(166, -40, 150, 350, "#3A9090", 68);
+  oval(0, 150, 270, 110, "#58B3A2");
+  g.restore();
+  // woman seated, happy, looking at cart panel
+  drawWoman(330, 1120, .98, { expr: "happy", arms: "down", t: u, lookX: .85, lookY: -.35, tilt: .02 * Math.sin(u * 1.8), bob: 3 * Math.sin(u * 2.4) });
+  // laptop on lap, screen visible
+  pose(330, 1324, .95, -.06 + .015 * Math.sin(u * 2));
+  bar(-156, -124, 312, 238, "#221040", 26);
+  bar(-138, -106, 276, 202, gradient(0, -100, 0, 96, ["#FFE875", "#FF9C89", "#B56BFF"]), 18);
+  cart(18, -4, .5, C.violet, u, true); parcel(-64, 34, .3, .1 * Math.sin(u * 3), C.aqua, C.coral);
+  bar(-196, 112, 392, 26, "#4A2673", 13); g.restore();
+  // floating cart panel right
+  const s = enterAt(u, .45);
+  pose(786, 806, .9 * (0.9 + .1 * s), .02 * Math.sin(u * 1.6));
+  glow(0, 60, 310, C.pink, .26);
+  bar(-190, -290, 380, 580, "#201040", 44);
+  bar(-168, -268, 336, 536, C.foam, 32);
+  bar(-168, -268, 336, 92, gradient(-168, 0, 168, 0, [C.coral, C.pink]), 30);
+  heart(-112, -222, .62, C.foam);
+  disc(-34, -222, 12, withAlpha(C.foam, .45)); disc(4, -222, 12, withAlpha(C.foam, .45));
+  // filling product cards
+  const kinds2 = ["shirt", "headphones", "sneaker", "plant"];
+  const cols2 = [C.gold, C.aqua, "#FFB3D1", "#B8A6FF"];
+  for (let i = 0; i < 4; i++) {
+    const k = Easing.easeOutBack(clamp((u - .12 - i * .11) / .4, 0, 1), 1.35);
+    if (k <= 0) continue;
+    const px = i % 2 ? 78 : -78, py = i < 2 ? -100 : 68;
+    card(px, py, 138, 138, (i % 2 ? 1 : -1) * .04, cols2[i], kinds2[i], C.coral, .95 * clamp(k, 0, 1.08));
+  }
+  // cart at bottom of panel filling
+  cart(0, 220 + 4 * Math.sin(u * 4), .58, C.violet, u, true);
+  parcel(-62, 196, .3, .1 * Math.sin(u * 3), C.gold, C.coral);
+  parcel(42, 202, .27, -.1 * Math.sin(u * 2.6), C.aqua, C.pink);
+  sparkle(126, -156 + 8 * Math.sin(u * 4), 18, C.gold, u * .8);
+  g.restore();
+  // flying item from panel to cart
+  for (let i = 0; i < 3; i++) {
+    const q = frac(u * .55 + i * .32);
+    if (q > .85) continue;
+    const x = 786 + lerp(-70, 0, q) + 120 * Math.sin(q * PI) * (i % 2 ? 1 : -1);
+    const y = 806 - 150 + lerp(0, 290, q) - 130 * Math.sin(q * PI);
+    const sc = .55 * clamp(q * 6, 0, 1) * (1 - .25 * q);
+    disc(x, y, 46 * sc, cols2[i]); drawProduct(kinds2[i], x, y, .55 * sc, C.violet, C.coral);
+  }
+  sparkle(620, 590 + 10 * Math.sin(u * 4), 16, C.gold, u * .6);
+  heart(870, 1160 + 8 * Math.sin(u * 3), .5, C.pink);
+  title("Sen de otur", u, C.gold);
+}
+function sahne19(u, p) {
+  bgV("#16224F", "#1D5480", "#1D8E8D");
+  glow(820, 760, 520, C.gold, .28);
+  dots(C.foam, .07, 112);
+  // beanbag left
+  shape("M-10 1480 Q40 1180 250 1160 Q460 1180 510 1480 Q480 1650 240 1650 Q0 1650 -10 1480Z", "#6B3AC2");
+  shape("M60 1420 Q100 1230 250 1215 Q390 1230 430 1420 Q400 1530 240 1530 Q80 1530 60 1420Z", "#8D5DE0");
+  oval(250, 1560, 240, 58, "rgba(10,5,30,0.25)");
+  // relaxed woman
+  drawWoman(250, 1220, .87, { expr: "calm", arms: "relax", t: u, tilt: -.03, bob: 4 * Math.sin(u * 1.7) });
+  // side table + mug
+  bar(420, 1378, 128, 22, C.gold, 11); bar(468, 1398, 24, 120, C.coral, 10);
+  mug(486, 1342, 1.05, u, C.foam, C.coral);
+  // delivery van waiting on right
+  const bob = 5 * Math.sin(u * 3.2);
+  glow(790, 840, 270, C.gold, .34);
+  disc(790, 838, 162, withAlpha(C.midnight, .26));
+  van(792, 842 + bob, .86, u, C.coral, C.gold);
+  checkBadge(924, 742 + 5 * Math.sin(u * 4), 48, u, C.green);
+  // parcel path marching itself to van
+  const x1 = 456, y1 = 1460, cx = 660, cy = 1280, x2 = 792, y2 = 980;
+  curve(x1, y1, cx, cy, x2, y2, withAlpha(C.foam, .72), 10, [18, 22], -u * 100);
+  for (let i = 0; i < 5; i++) {
+    const q = frac(u * .34 + i * .2);
+    const pt = qpt(x1, y1, cx, cy, x2, y2, q + 0.02);
+    const pt0 = qpt(x1, y1, cx, cy, x2, y2, q);
+    const hop = Math.abs(Math.sin(q * PI * 4 + i)) * 22;
+    const sc = .46 + .18 * (1 - q);
+    // little wings
+    pose(pt0[0], pt0[1] - hop - 34 * sc, sc, -.12 * Math.sin(q * 6 + i));
+    oval(-57, -16, 34, 16, C.foam, 0, -.4 + .3 * Math.sin(u * 16 + i)); oval(57, -16, 34, 16, C.foam, 0, .4 - .3 * Math.sin(u * 16 + i));
+    g.restore();
+    parcel(pt0[0], pt0[1] - hop, sc, .12 * Math.sin(q * 5 + i), [C.gold, C.aqua, "#FFB3D1", C.peach, C.mint][i], [C.coral, C.pink, C.violet, C.coral, C.gold][i]);
+  }
+  // bubbles of ease
+  for (let i = 0; i < 4; i++) {
+    const a = i * 1.8 + u * .5, r = 122 + 18 * Math.sin(u * 2 + i);
+    sparkle(250 + Math.cos(a) * r, 880 + Math.sin(a) * r * .6, 12 + i * 2, withAlpha(C.gold, .75), u * .6 + i);
+  }
+  heart(918, 1040 + 8 * Math.sin(u * 3), .48, C.pink);
+  plane(792, 842 + bob - 146, .62, -.2, C.foam, C.coral);
+  title("Gerisi onlarda", u, C.gold);
+}
+function sahne20(u, p) {
+  bgV("#FFBC84", "#FF7389", "#7B2D84");
+  glow(180, 500, 460, C.gold, .46);
+  dots(C.foam, .08, 120);
+  // big armchair / sofa
+  glow(540, 1230, 520, C.gold, .22);
+  shape("M80 1300 Q80 1030 540 1010 Q1000 1030 1000 1300 L1000 1600 Q1000 1680 900 1680 L180 1680 Q80 1680 80 1600Z", "#7D3594");
+  shape("M130 1290 Q130 1080 540 1060 Q950 1080 950 1290 L950 1550 Q950 1610 880 1610 L200 1610 Q130 1610 130 1550Z", "#A54AB8");
+  shape("M126 1310 Q58 1250 46 1400 Q40 1540 132 1548Z", "#6A2A86");
+  shape("M954 1310 Q1022 1250 1034 1400 Q1040 1540 948 1548Z", "#6A2A86");
+  // warm pillow behind
+  pose(540, 1150, 1.25);
+  bar(-160, -120, 320, 230, C.gold, 60); bar(-140, -100, 280, 190, "#FFE58A", 46);
+  g.restore();
+  // woman chilling with coffee
+  const breath = 4 * Math.sin(u * 1.5);
+  drawWoman(540, 1175 + breath, 1.08, { expr: "calm", arms: "coffee", mug: true, t: u, tilt: -.05 + .015 * Math.sin(u * 1.1) });
+  // blanket over lap
+  shape("M270 1360 Q540 1290 810 1360 Q850 1480 540 1510 Q230 1480 270 1360Z", gradient(270, 1300, 820, 1520, ["#FF8B9F", C.coral, C.pink]));
+  shape("M300 1368 Q540 1310 780 1368", withAlpha(C.foam, .36), 10);
+  // phone notification floating at upper right
+  const nb = 8 * Math.sin(u * 2.4);
+  pose(786, 706 + nb, 1, .05 * Math.sin(u * 1.8));
+  glow(0, 0, 170, C.green, .25);
+  bar(-122, -100, 244, 200, withAlpha(C.midnight, .35), 34);
+  bar(-124, -108, 248, 200, C.foam, 34);
+  bar(-124, -108, 248, 58, C.green, 28);
+  parcel(-58, 48, .52, -.08, C.gold, C.coral);
+  checkBadge(62, 40, 45, u, C.green);
+  heart(72, -78, .36, C.coral);
+  sparkle(0, 60, 14, C.gold, u * .6);
+  g.restore();
+  // lamp top-left
+  pose(174, 460, 1, .07 * Math.sin(u * 1.3));
+  line(0, -220, 0, 0, C.violet, 10);
+  glow(0, 64, 200, C.gold, .35);
+  shape("M-82 0 L82 0 L116 94 L-116 94Z", C.gold); oval(0, 94, 112, 20, "#FFF1A6");
+  g.restore();
+  // floating hearts / calm sparkles
+  for (let i = 0; i < 5; i++) {
+    const q = frac(flecks[i][2] + u * .08);
+    const x = 180 + i * 170 + 20 * Math.sin(u * 1.4 + i), y = 900 - q * 520;
+    g.save(); g.globalAlpha = .75 * Math.sin(q * PI);
+    if (i % 2 === 0) heart(x, y, .34 + .08 * Math.sin(u * 2 + i), C.foam); else sparkle(x, y, 14 + 3 * Math.sin(u * 3 + i), C.gold, u * .4 + i);
+    g.restore();
+  }
+  title("Rahatına bak", u, C.foam);
+}
+function sahne21(u, p) {
+  bgV("#1B1247", "#3D1B76", "#6A2A8B");
+  glow(540, 830, 720, C.pink, .3);
+  dots(C.foam, .06, 108);
+  // orbiting items behind phone
+  for (let i = 0; i < 3; i++) {
+    const a = u * .8 + i * 2.1;
+    pose(540 + Math.cos(a) * 365, 850 + Math.sin(a) * 310, .58, .2 * Math.sin(u * 2 + i));
+    disc(0, 0, 62, [C.aqua, "#FFB3D1", C.gold][i]);
+    if (i === 0) heart(0, 2, .52, C.foam); else if (i === 1) cart(0, 2, .42, C.violet, u, true); else bagIcon(0, 2, .52, C.violet, C.foam);
+    g.restore();
+  }
+  // huge phone
+  const s = enterAt(u, .45);
+  const tap = Math.max(pulse(u, .26, 12), pulse(u, 1.18, 12));
+  pose(540, 850, .94 * (0.9 + .1 * s), .018 * Math.sin(u * 1.8));
+  glow(0, 80, 420, C.gold, .24);
+  bar(-246, -452, 492, 904, "rgba(10,4,30,0.5)", 66);
+  bar(-250, -462, 500, 904, "#1A0E3C", 66);
+  bar(-224, -432, 448, 852, gradient(0, -430, 0, 420, ["#FFF1A6", "#FFBE9E", "#D28CFF", "#8C72FF"]), 46);
+  bar(-70, -442, 140, 24, "#1A0E3C", 12);
+  // screen content: mini cards
+  const kinds = ["headphones", "shirt", "bag", "plant"];
+  const cols = [C.gold, C.aqua, C.foam, "#FFB3D1"];
+  for (let i = 0; i < 4; i++) {
+    const px = i % 2 ? 102 : -102, py = i < 2 ? -246 : -62;
+    card(px, py, 174, 164, (i % 2 ? 1 : -1) * .03, cols[i], kinds[i], C.coral, .7);
+  }
+  // big tap button
+  glow(0, 234, 170 + 30 * tap, C.coral, .55);
+  disc(0, 234, 102 + 7 * tap, C.foam); disc(0, 234, 88 + 7 * tap, C.coral);
+  heart(0, 232, .72, C.foam);
+  if (tap > 0.02) {
+    g.save(); g.strokeStyle = withAlpha(C.gold, tap); g.lineWidth = 10; g.beginPath(); g.arc(0, 234, 114 + (1 - tap) * 70, 0, TAU); g.stroke(); g.restore();
+  }
+  // little cart badge on screen
+  cart(-150, 330, .4, C.violet, u, true);
+  bar(92, 312, 122, 26, C.violet, 13); bar(92, 352, 86, 16, withAlpha(C.violet, .5), 8);
+  g.restore();
+  // finger tapping from bottom right
+  const tipX = 622 - 12 * tap, tipY = 1110 + 34 * tap;
+  g.strokeStyle = C.coral; g.lineWidth = 128; g.lineCap = "round";
+  g.beginPath(); g.moveTo(1010, 1660); g.lineTo(tipX + 48, tipY + 92); g.stroke();
+  g.strokeStyle = withAlpha(C.foam, .16); g.lineWidth = 34;
+  g.beginPath(); g.moveTo(1016, 1632); g.lineTo(tipX + 82, tipY + 80); g.stroke();
+  g.strokeStyle = SKIN2; g.lineWidth = 94; g.lineCap = "round";
+  g.beginPath(); g.moveTo(tipX + 74, tipY + 132); g.lineTo(tipX + 8, tipY + 44); g.stroke();
+  disc(tipX, tipY, 47, SKIN2); disc(tipX - 10, tipY - 12, 22, SKIN1);
+  oval(tipX - 2, tipY + 8, 20, 14, withAlpha(C.peach, .55));
+  // popped parcels after taps
+  for (let i = 0; i < 3; i++) {
+    const q = frac(u * .6 + i * .3);
+    if (q > .78) continue;
+    const x = 540 + (i - 1) * 170 + 30 * Math.sin(q * PI + i);
+    const y = 420 - q * 250 + 20 * Math.sin(q * 8 + i);
+    g.save(); g.globalAlpha = Math.min(1, q * 7) * (1 - smoothstep(.65, .78, q));
+    parcel(x, y, .55 - .12 * q, .3 * Math.sin(q * 5 + i), [C.gold, C.aqua, "#FFB3D1"][i], [C.coral, C.pink, C.violet][i]);
+    g.restore();
+  }
+  sparkle(230, 560 + 10 * Math.sin(u * 4), 20, C.gold, u * .8);
+  sparkle(856, 1140 + 8 * Math.sin(u * 3), 16, C.aqua, u * .5 + 1);
+  title("Düşünmeden", u, C.gold);
+}
+function sahne22(u, p) {
+  bgV("#FFD349", "#FF7E8E", "#8E3C99");
+  glow(540, 880, 640, C.gold, .42);
+  for (let i = 0; i < 16; i++) {
+    const a = i * TAU / 16 + u * .25;
+    g.save(); g.translate(540, 960); g.rotate(a); g.globalAlpha = .12;
+    poly([[0, 0], [1250, -86], [1250, 86]], i % 2 ? C.foam : C.coral); g.restore();
+  }
+  // floating icons
+  const bob = 9 * Math.sin(u * 3);
+  pose(188, 760 + bob, 1.1, .1 * Math.sin(u * 2));
+  disc(0, 0, 82, C.aqua); bagIcon(0, 3, .76, C.violet, C.gold); g.restore();
+  pose(892, 840 - bob, 1.05, -.08 * Math.sin(u * 2.2));
+  disc(0, 0, 78, C.foam); cart(0, 4, .56, C.coral, u, true); g.restore();
+  pose(868, 1190 + bob * .8, .9, .12 * Math.sin(u * 2.4));
+  disc(0, 0, 66, C.pink); heart(0, 2, .58, C.foam); g.restore();
+  // woman presenting
+  drawWoman(520, 1020, 1.13, { expr: "wink", arms: "present", t: u, lookX: 0, lookY: .35, tilt: .02 * Math.sin(u * 2.2), bob: 5 * Math.sin(u * 3.6) });
+  // golden parcel offered forward
+  const pb = 7 * Math.sin(u * 3.2);
+  glow(540, 1318 + pb, 320, C.gold, .55);
+  parcel(540, 1318 + pb, 1.34, .035 * Math.sin(u * 2.6), C.gold, C.coral, { mark: C.pink });
+  checkBadge(722, 1180 + pb, 56, u, C.green);
+  sparkle(350, 1190 + 8 * Math.sin(u * 4), 22, C.foam, u * .8);
+  sparkle(760, 1420 + 6 * Math.sin(u * 3), 16, C.gold, u * .6 + 1);
+  for (let i = 0; i < 12; i++) {
+    const q = frac(flecks[i][1] + u * (.2 + flecks[i][2] * .15));
+    g.save(); g.globalAlpha = .8 * Math.min(1, q * 6);
+    const x = 90 + flecks[i][0] * 900, y = 360 + q * 1160;
+    if (i % 2 === 0) heart(x, y, .28, C.foam); else disc(x, y, 9, [C.aqua, C.gold][i % 4]);
+    g.restore();
+  }
+  title("Sen de dene!", u, C.gold);
+}
+function sahne23(u, p) {
+  bgV("#78EBF9", "#56FFE8", "#1D8ED0");
+  glow(180, 380, 380, C.gold, .46);
+  for (let i = 0; i < 6; i++) cloud(60 + frac(flecks[i][0] + u * .025) * 1080, 390 + (i % 3) * 78, .22 + flecks[i][2] * .22, withAlpha(C.foam, .48));
+  // sun
+  pose(170, 410, 1, u * .12);
+  glow(0, 0, 160, C.gold, .55); disc(0, 0, 82, C.gold);
+  for (let i = 0; i < 10; i++) { const a = i * TAU / 10; line(Math.cos(a) * 106, Math.sin(a) * 106, Math.cos(a) * 138, Math.sin(a) * 138, C.gold, 14); }
+  g.restore();
+  // globe
+  globe(610, 930, 270, u, { speed: .06 });
+  // orbit ring with plane, bag, parcel
+  g.save(); g.translate(610, 930); g.rotate(-.24 + .04 * Math.sin(u * 1.4));
+  g.strokeStyle = withAlpha(C.foam, .55); g.lineWidth = 5; g.setLineDash([14, 18]); g.lineDashOffset = -u * 70;
+  g.beginPath(); g.ellipse(0, 0, 380, 140, 0, 0, TAU); g.stroke(); g.restore();
+  const pa = u * .8;
+  const px = 610 + Math.cos(pa) * 368 * Math.cos(-.24) - Math.sin(pa) * 136 * Math.sin(-.24);
+  const py = 930 + Math.cos(pa) * 368 * Math.sin(-.24) + Math.sin(pa) * 136 * Math.cos(-.24);
+  plane(px, py, .86, pa * .7 + .3, C.foam, C.coral);
+  for (let i = 0; i < 3; i++) {
+    const a = u * .55 + i * 2.1 + 1;
+    const x = 610 + Math.cos(a) * 350, y = 930 + Math.sin(a) * 126 - 44;
+    pose(x, y, .72 + .07 * Math.sin(u * 2 + i), .16 * Math.sin(a), 1 + .08 * Math.sin(a));
+    if (i === 0) parcel(0, 0, .7, -.2 * Math.sin(a), C.gold, C.coral);
+    else if (i === 1) { disc(0, 0, 54, C.coral); bagIcon(0, 2, .56, C.foam, C.gold); }
+    else { disc(0, 0, 54, C.pink); heart(0, 0, .48, C.foam); }
+    g.restore();
+  }
+  // woman exploring
+  drawWoman(272, 1260, .94, { expr: "excited", arms: "wave", t: u, lookX: .7, lookY: -.35, tilt: .025 * Math.sin(u * 2), bob: 5 * Math.sin(u * 3.4) });
+  sparkle(860, 610 + 10 * Math.sin(u * 4), 24, C.gold, u * .8);
+  sparkle(350, 760 + 8 * Math.sin(u * 3.4), 16, C.foam, u * .5 + 1);
+  heart(840, 1140 + 8 * Math.sin(u * 3), .52, C.coral);
+  pin(800, 1320 + 5 * Math.sin(u * 4), .5, C.pink, u);
+  title("Dünyayı keşfet", u, C.gold);
+}
+function sahne24(u, p) {
+  bgV("#082A3E", "#0E526A", "#25ADA8");
+  glow(540, 880, 700, C.gold, .34);
+  dots(C.foam, .07, 108);
+  // sparkles/confetti
+  for (let i = 0; i < 16; i++) {
+    const q = frac(flecks[i][1] + u * (.12 + flecks[i][2] * .12));
+    const x = 60 + flecks[i][0] * 960, y = 360 + q * 1120;
+    g.save(); g.globalAlpha = .75 * Math.sin(q * PI);
+    if (i % 3 === 0) heart(x, y, .28, C.coral); else if (i % 3 === 1) sparkle(x, y, 12 + flecks[i][2] * 10, C.gold, u * .5 + i); else disc(x, y, 8, C.aqua);
+    g.restore();
+  }
+  // small globe source + route
+  globe(186, 600, 106, u, { speed: .08 });
+  const x1 = 248, y1 = 646, cx = 330, cy = 840, x2 = 610, y2 = 1050;
+  curve(x1, y1, cx, cy, x2, y2, withAlpha(C.foam, .72), 9, [16, 20], -u * 85);
+  const q = frac(u * .45);
+  const pt = qpt(x1, y1, cx, cy, x2, y2, q);
+  const pt2 = qpt(x1, y1, cx, cy, x2, y2, q + .03);
+  plane(pt[0], pt[1], .62, Math.atan2(pt2[1] - pt[1], pt2[0] - pt[0]) - .5, C.foam, C.coral);
+  parcel(pt[0] - 22, pt[1] - 38, .38, .2 * Math.sin(u * 3), C.gold, C.pink);
+  // island base
+  glow(540, 1230, 440, C.aqua, .18);
+  island(540, 1230, 1.38, u);
+  // island door + open parcel + pin
+  doorway(354, 1180, .48, .9, u, { frame: C.violet, door: "#2B7A8F", inner1: "#FFF7B8", inner2: "#FFD06A", inner3: "#FF8A78", mat: C.gold });
+  const bob = 8 * Math.sin(u * 3);
+  glow(610, 1130 + bob, 230, C.gold, .45);
+  parcel(610, 1130 + bob, 1.02, .04 * Math.sin(u * 2.4), C.gold, C.coral, { mark: C.pink });
+  checkBadge(732, 1048 + bob, 52, u, C.green);
+  pin(752, 1190 + 5 * Math.sin(u * 4), .55, C.coral, u);
+  heart(846, 1300 + 7 * Math.sin(u * 3), .5, C.pink);
+  sparkle(452, 1000 + 8 * Math.sin(u * 4), 20, C.gold, u * .8);
+  sparkle(878, 980 + 7 * Math.sin(u * 3.6), 15, C.foam, u * .5 + 1);
+  // tiny celebrating woman at right
+  drawWoman(882, 1350, .62, { expr: "happy", arms: "wave", t: u, lookX: -.6, lookY: -.25, tilt: -.03, bob: 4 * Math.sin(u * 3.2) });
+  title("Kargom Kıbrıs", u, C.gold);
+}
+const sahneler = [sahne1, sahne2, sahne3, sahne4, sahne5, sahne6, sahne7, sahne8, sahne9, sahne10, sahne11, sahne12, sahne13, sahne14, sahne15, sahne16, sahne17, sahne18, sahne19, sahne20, sahne21, sahne22, sahne23, sahne24];
+function frame(t) {
+  g.clearRect(0, 0, W, H);
+  const i = Math.max(0, CUMLELER.findLastIndex(x => t >= x.start - 0.2));
+  const bas = i ? CUMLELER[i].start - 0.2 : 0;
+  const son = i < CUMLELER.length - 1 ? CUMLELER[i + 1].start - 0.2 : SURE;
+  const u = t - bas;
+  g.save();
+  sahneler[i](u, (t - bas) / Math.max(0.01, son - bas));
+  g.restore();
+  drawStyledCaptions(st, t, ALTYAZI, "cinema_yellow", {
+    size: P ? 44 : 40,
+    maxWidth: st.safe.w - 40,
+    y: H - (P ? 236 : 150),
+  });
+  // progress line
+  g.save();
+  const pw = st.safe.w;
+  bar(st.safe.x, H - 38, pw, 8, withAlpha(C.foam, 0.16), 4);
+  bar(st.safe.x, H - 38, pw * clamp(t / SURE, 0, 1), 8, C.gold, 4);
+  g.restore();
+}
+st.start(frame);
+
+</script></body></html>
